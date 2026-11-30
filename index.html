@@ -153,6 +153,19 @@ input[type="number"],input[type="tel"],input[type="date"]{direction:ltr;text-ali
 #toast.on{opacity:1}
 #toast span{background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:14px;max-width:90%}
 @media (prefers-reduced-motion:no-preference){#toast{transition:opacity .2s}}
+
+.nb{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--owe-soft);border-color:var(--owe)}
+.debt{display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center}
+.rp-row{display:grid;grid-template-columns:70px 1fr 70px;gap:8px;align-items:center;font-size:13px;padding:3px 0}
+.rp-b{height:10px;background:var(--turf-soft);border-radius:6px;overflow:hidden;display:block}
+.rp-b i{display:block;height:100%;background:var(--turf)}
+.rp-l{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rp-v{text-align:end;color:var(--muted)}
+.tabs{grid-template-columns:repeat(auto-fit,minmax(0,1fr))}.tabs button{font-size:12px}
+details.card summary{cursor:pointer;font-weight:600}
+
+.chk{display:flex;gap:8px;align-items:center;font-weight:600}.chk input{width:20px;height:20px}
+.cl-row{display:grid;grid-template-columns:1fr 90px auto;gap:6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.cl-row input{min-width:0}
 </style>
 </head>
 <body>
@@ -202,9 +215,9 @@ function toast(msg){const t=$('#toast');$('#toast-t').textContent=msg;t.classLis
 
 /* ---------- state ---------- */
 const DEF={name:'ملعب الكرة',open:16,close:26,dayPrice:150,nightPrice:250,nightFrom:18,baseUrl:''};
-const S={cfg:Object.assign({},DEF),customers:[],bookings:[],payments:[],requests:[],feedback:[],expenses:[],staff:[],remits:[],lastStaff:null,rmonth:null,pub:null,date:null,tab:'day',cid:null,filter:'all',
+const S={cfg:Object.assign({},DEF),customers:[],bookings:[],payments:[],requests:[],feedback:[],periods:[],pkgs:[],closes:[],expenses:[],staff:[],remits:[],lastStaff:null,rmonth:null,pub:null,date:null,tab:'day',cid:null,filter:'all',
   authed:false,portalH:{},busyDocs:{},canWrite:false,mode:'boot',code:null,cust:null,loaded:{},err:null,slow:false,armed:null};
-let db=null,user=null,unsubs=[],subFor=null;
+let db=null,rawDb=null,user=null,unsubs=[],subFor=null;
 const realToday=()=>ymd(new Date());
 function bizToday(){const n=new Date();if(S.cfg.close>24&&n.getHours()<S.cfg.close-24)n.setDate(n.getDate()-1);return ymd(n);}
 
@@ -290,17 +303,17 @@ function render(force){
   else if(S.mode==='public')html=publicView();
   else if(S.mode==='customer')html=customerView();
   else html=ownerView();
-  main.innerHTML=html;document.body.classList.toggle('staff',S.role==='staff');if(S.mode==='public')refreshSend();
+  main.innerHTML=html;document.body.classList.toggle('staff',S.role==='staff');notifyScan();if(S.mode==='public')refreshSend();
 }
 
 function ownerView(){
   S.date=S.date||bizToday();
   if(S.role==='staff'&&S.tab!=='day'&&S.tab!=='customers')S.tab='day';
   const nw=S.requests.filter(r=>r.status==='awaiting').length+S.feedback.filter(x=>x.status==='new').length;
-  const tabs0=[['day','الحجوزات'],['req','الطلبات'+(nw?' ('+nw+')':'')],['rev','الإيرادات'],['customers','العملاء'],['settings','الإعدادات']];const tabs=S.role==='staff'?tabs0.filter(t=>t[0]==='day'||t[0]==='customers'):tabs0;
+  const tabs0=[['day','الحجوزات'],['req','الطلبات'+(nw?' ('+nw+')':'')],['rev','الإيرادات'],['reports','التقارير'],['customers','العملاء'],['settings','الإعدادات']];const tabs=S.role==='staff'?tabs0.filter(t=>t[0]==='day'||t[0]==='customers'):tabs0;
   return '<header class="head"><h1>'+esc(S.cfg.name)+'</h1><span class="muted sm">جدول الحجز وحسابات العملاء</span>'+(S.role==='staff'?'<button class="btn ghost small" data-act="logout" style="margin-top:6px">تسجيل خروج</button>':'')+'</header>'
-    +'<div class="tabs" role="tablist">'+tabs.map(t=>'<button role="tab" aria-selected="'+(S.tab===t[0])+'" data-act="tab" data-t="'+t[0]+'">'+t[1]+'</button>').join('')+'</div>'
-    +(S.tab==='day'?(S.dayOpen?dayView():calView()):S.tab==='req'?reqView():S.tab==='rev'?revView():S.tab==='customers'?(S.cid?custDetail():custList()):settingsView());
+    +backupBanner()+'<div class="tabs" role="tablist">'+tabs.map(t=>'<button role="tab" aria-selected="'+(S.tab===t[0])+'" data-act="tab" data-t="'+t[0]+'">'+t[1]+'</button>').join('')+'</div>'
+    +(S.tab==='day'?(S.dayOpen?dayView():calView()):S.tab==='req'?reqView():S.tab==='rev'?revView():S.tab==='reports'?reportsView():S.tab==='customers'?(S.cid?custDetail():custList()):settingsView());
 }
 
 function dayView(){
@@ -320,6 +333,7 @@ function dayView(){
   const rows=segs.map(s=>{
     if(s.type==='booked'){
       const b=s.b,c=cm.get(b.customerId);
+      if(stOf(b)==='blocked')return '<button class="slot booked" data-act="openBooking" data-id="'+esc(b.id)+'"><span class="time"><b>'+fmtTime(b.start)+'</b><small>إلى '+fmtTime(b.start+b.duration)+'</small></span><span class="who"><strong>محجوب</strong><small>'+esc(b.reason||'بدون سبب')+' · '+durLabel(b.duration)+'</small></span></button>';
       return '<button class="slot booked'+(stOf(b)==='done'?' done':'')+'" data-act="openBooking" data-id="'+esc(b.id)+'"><span class="time"><b>'+fmtTime(b.start)+'</b><small>إلى '+fmtTime(b.start+b.duration)+'</small></span>'
         +'<span class="who"><strong>'+esc(c?c.name:'عميل محذوف')+'</strong><small>'+durLabel(b.duration)+(stOf(b)==='done'?(+b.discount>0?' · خصم '+money(b.discount):''):' · المتوقع '+money(b.listPrice||0))+(b.seriesId?' · ثابت':'')+(b.note?' · '+esc(b.note):'')+'</small></span>'+(stOf(b)==='done'?'<span class="pill credit">تم · '+money(b.price)+'</span>':'<span class="pill even">محجوز</span>')+'</button>';
     }
@@ -332,10 +346,10 @@ function dayView(){
   return '<div><button class="btn ghost small" data-act="closeDay">كل أيام الشهر</button></div><div class="datenav"><button class="btn ghost small" data-act="shift" data-d="-1">اليوم السابق</button>'
     +'<input type="date" id="datePick" value="'+esc(date)+'" aria-label="اختيار اليوم"><button class="btn ghost small" data-act="shift" data-d="1">اليوم التالي</button></div>'
     +'<div class="dayline"><div class="t"><h2>'+dayLabel(date)+'</h2>'+(isToday?'<span class="tag">اليوم</span>':'<button class="btn ghost small" data-act="goToday">رجوع لليوم</button>')+'</div>'
-    +'<button class="btn primary" data-act="newBooking">حجز جديد</button></div>'
+    +'<div style="display:flex;gap:6px"><button class="btn adm" data-act="newBlock">حجب وقت</button><button class="btn primary" data-act="newBooking">حجز جديد</button></div></div>'
     +'<div class="summary"><div><small>محجوز</small><b>'+(booked?durLabel(booked):'لا يوجد')+'</b></div><div><small>متاح</small><b>'+(free?durLabel(free):'لا يوجد')+'</b></div><div><small>إيراد اليوم</small><b>'+money(income)+'</b></div></div>'
     +'<div><div class="strip" aria-hidden="true">'+blocks+'</div><div class="ticks" aria-hidden="true">'+ticks+'</div></div>'
-    +pendHtml+'<div class="slots">'+rows+'</div>'+cxHtml
+    +pendHtml+remindersHtml(date,bs,cm)+'<div class="slots">'+rows+'</div>'+cxHtml
     +(bs.length?'':'<p class="muted sm">مفيش حجوزات في اليوم ده لسه. اضغط "احجز" على أي ميعاد متاح.</p>');
 }
 
@@ -343,13 +357,13 @@ function calView(){
   S.month=S.month||bizToday().slice(0,7);
   const ym=S.month.split('-').map(Number),y=ym[0],m=ym[1];
   const first=new Date(y,m-1,1,12),days=new Date(y,m,0).getDate(),off=(first.getDay()+1)%7;
-  const per={};S.bookings.filter(isActive).forEach(b=>{const x=per[b.date]||(per[b.date]={n:0,min:0});x.n++;x.min+=b.duration;});
+  const per={};S.bookings.filter(isActive).forEach(b=>{const x=per[b.date]||(per[b.date]={n:0,min:0});if(stOf(b)==='blocked')x.blk=1;else x.n++;x.min+=b.duration;});
   const today=bizToday(),wd=['سبت','أحد','اثنين','ثلاث','أربع','خميس','جمعة'];
   let cells=wd.map(n=>'<div class="wd">'+n+'</div>').join('');
   for(let i=0;i<off;i++)cells+='<div class="pad"></div>';
   for(let d=1;d<=days;d++){
     const k=y+'-'+pad(m)+'-'+pad(d),x=per[k];
-    cells+='<button data-act="openDay" data-d="'+k+'" class="'+(x?'has ':'')+(k===today?'today':'')+'" aria-label="'+esc(dayLabel(k))+'"><b>'+d+'</b><small>'+(x?x.n+' حجز':'فاضي')+'</small></button>';
+    cells+='<button data-act="openDay" data-d="'+k+'" class="'+(x?'has ':'')+(k===today?'today':'')+'" aria-label="'+esc(dayLabel(k))+'"><b>'+d+'</b><small>'+(x?(x.n?x.n+' حجز':'محجوب'):'فاضي')+'</small></button>';
   }
   const title=first.toLocaleDateString('ar-EG-u-nu-latn',{month:'long',year:'numeric'});
   return '<div class="datenav"><button class="btn ghost small" data-act="month" data-m="-1">الشهر السابق</button><h2 style="text-align:center">'+title+'</h2><button class="btn ghost small" data-act="month" data-m="1">الشهر التالي</button></div>'
@@ -368,10 +382,77 @@ function custList(){
   return '<div class="two-stat"><div><small>إجمالي اللي عليهم</small><b class="amt owe">'+money(sumOwe)+'</b></div><div><small>إجمالي اللي لهم</small><b class="amt credit">'+money(sumCred)+'</b></div></div>'
     +'<div class="dayline"><div class="chips">'+fl.map(f=>'<button class="chip" aria-pressed="'+(S.filter===f[0])+'" data-act="filter" data-f="'+f[0]+'">'+f[1]+'</button>').join('')+'</div>'
     +'<button class="btn primary small" data-act="addCustomer">عميل جديد</button></div>'
-    +(shown.length?'<div class="list">'+shown.map(r=>'<button class="row" data-act="openCustomer" data-id="'+esc(r.c.id)+'"><span><strong>'+esc(r.c.name)+'</strong>'+(r.c.phone?'<small>'+esc(r.c.phone)+'</small>':'')+'</span>'+pill(r.b.net,false)+'</button>').join('')+'</div>'
+    +(shown.length?'<div class="list">'+shown.map(custRow).join('')+'</div>'
       :'<div class="empty">'+(rows.length?'مفيش عملاء في الفلتر ده.':'لسه مفيش عملاء. أول حجز تسجله هيضيف العميل تلقائياً، أو اضغط "عميل جديد".')+'</div>');
 }
 
+function custRow(r){
+  const btn='<button class="row" data-act="openCustomer" data-id="'+esc(r.c.id)+'"><span><strong>'+esc(r.c.name)+'</strong>'+(r.c.phone?'<small>'+esc(r.c.phone)+'</small>':'')+'</span>'+pill(r.b.net,false)+'</button>';
+  if(S.filter!=='owe'||r.b.net>=0||!waNum(r.c.phone))return btn;
+  const link=custLink(r.c);
+  const msg='أهلاً '+r.c.name+'، حسابك في '+S.cfg.name+' عليه '+money(-r.b.net)+(link?'. تقدر تشوف كشف حسابك من هنا: '+link:'')+'. لو سددت قبل كده تجاهل الرسالة وشكراً.';
+  return '<div class="debt">'+btn+'<a class="btn small" target="_blank" rel="noopener" href="https://wa.me/'+waNum(r.c.phone)+'?text='+encodeURIComponent(msg)+'">مطالبة واتساب</a></div>';
+}
+function reminderLink(b,c){
+  const msg='أهلاً '+c.name+'، تذكير بحجزك في '+S.cfg.name+' '+dayLabel(b.date)+' الساعة '+fmtTime(b.start)+' لمدة '+durLabel(b.duration)+'. في انتظارك!';
+  return 'https://wa.me/'+waNum(c.phone)+'?text='+encodeURIComponent(msg);
+}
+function remindersHtml(date,bs,cm){
+  if(date<bizToday())return '';
+  const list=bs.filter(b=>stOf(b)==='booked'&&cm.get(b.customerId)&&waNum(cm.get(b.customerId).phone)).sort((a,z)=>a.start-z.start);
+  if(!list.length)return '';
+  return '<details class="card"><summary>تذكيرات واتساب للحجوزات ('+list.length+')</summary><div class="list" style="margin-top:8px">'
+    +list.map(b=>{const c=cm.get(b.customerId);return '<a class="row" target="_blank" rel="noopener" href="'+esc(reminderLink(b,c))+'"><span><strong>'+esc(c.name)+'</strong><small>'+fmtTime(b.start)+' · '+durLabel(b.duration)+'</small></span><span class="pill even">تذكير</span></a>';}).join('')+'</div></details>';
+}
+const hoursTxt=m=>(Math.round((+m||0)/60*100)/100)+' ساعة';
+function pkgState(cid){
+  const today=bizToday(),mine=S.pkgs.filter(p=>p.customerId===cid);
+  const live=mine.filter(p=>!p.expires||p.expires>=today),dead=mine.filter(p=>p.expires&&p.expires<today);
+  const sm=a=>a.reduce((t,p)=>t+(+p.minutes||0),0);
+  const used=S.bookings.filter(b=>b.customerId===cid&&stOf(b)==='done').reduce((t,b)=>t+(+b.pkgMin||0),0);
+  const left=Math.max(0,sm(live)-Math.max(0,used-sm(dead)));
+  const last=live.slice().sort((a,z)=>(z.createdAt||0)-(a.createdAt||0))[0];
+  return {left:left,unit:last?(+last.unit||0):0,expires:live.map(p=>p.expires).filter(Boolean).sort()[0]||'',list:mine.slice().sort((a,z)=>(z.createdAt||0)-(a.createdAt||0)),any:mine.length>0};
+}
+function pkgCard(c){
+  const st=pkgState(c.id),low=st.any&&st.left<=60;
+  let wa='';
+  if(low&&waNum(c.phone)){
+    const msg='أهلاً '+c.name+'، '+(st.left>0?'باقتك في '+S.cfg.name+' قربت تخلص وفاضل '+hoursTxt(st.left):'باقتك في '+S.cfg.name+' خلصت')+'. تحب نجددها؟';
+    wa='<a class="btn small" target="_blank" rel="noopener" href="https://wa.me/'+waNum(c.phone)+'?text='+encodeURIComponent(msg)+'">تنبيه العميل بانتهاء الباقة</a>';
+  }
+  return '<section class="card form"><div class="dayline"><h3>باقة الساعات</h3><button class="btn small adm" data-act="pkgSell" data-id="'+esc(c.id)+'">بيع باقة</button></div>'
+    +(st.any?'<div class="kv"><span class="muted">المتبقي</span><strong class="'+(low?'amt owe':'')+'">'+hoursTxt(st.left)+'</strong></div>'
+      +(st.left>0&&st.expires?'<div class="kv"><span class="muted">بتنتهي</span><strong>'+esc(shortDate(st.expires))+'</strong></div>':'')+wa
+      +st.list.map(p=>'<div class="led"><div><strong>'+esc(p.name||'باقة')+'</strong><small>'+hoursTxt(p.minutes)+(p.price?' · '+money(p.price):'')+' · '+esc(shortDate(p.date||realToday()))+(p.expires?' · لحد '+esc(shortDate(p.expires)):'')+'</small></div><div class="foot"><span></span><button class="btn small adm '+(S.armed==='pk-'+p.id?'danger':'ghost')+'" data-act="pkgDel" data-id="'+esc(p.id)+'">'+(S.armed==='pk-'+p.id?'اضغط تاني':'حذف')+'</button></div></div>').join('')
+      :'<p class="muted sm">مفيش باقة للعميل ده. الباقة بتشتري ساعات بسعر أقل، وبتتخصم مع كل حجز.</p>')
+    +'</section>';
+}
+function pkgSellSheet(cid){
+  const c=S.customers.find(x=>x.id===cid);if(!c)return;
+  const p=openSheet('بيع باقة · '+c.name,
+    '<div class="form"><div class="field"><label for="pk-name">اسم الباقة</label><input id="pk-name" value="باقة" autocomplete="off"></div>'
+    +'<div class="two"><div class="field"><label for="pk-hours">عدد الساعات</label><input id="pk-hours" type="number" inputmode="decimal" min="0.25" step="0.25" value="10"></div>'
+    +'<div class="field"><label for="pk-price">سعر الباقة (ج)</label><input id="pk-price" type="number" inputmode="decimal" min="0" step="any"></div></div>'
+    +'<div class="field"><label for="pk-days">مدة الصلاحية (يوم)</label><input id="pk-days" type="number" inputmode="numeric" min="0" value="90"><small>0 = من غير تاريخ انتهاء.</small></div>'
+    +'<div class="kv"><span class="muted">سعر الساعة في الباقة</span><strong id="pk-unit">—</strong></div>'
+    +'<small>المبلغ بيتسجل كدفعة على حساب العميل وبيدخل في إيراد اليوم، وكل حجز بيتخصم من الباقة بسعر ساعتها.</small>'
+    +'<button class="btn primary" id="pk-save">تسجيل البيع</button></div>');
+  const hI=$('#pk-hours',p),pI=$('#pk-price',p),u=()=>{const h=parseFloat(hI.value),pr=parseFloat(pI.value);$('#pk-unit',p).textContent=h>0&&pr>=0?money(r2(pr/h)):'—';};
+  hI.addEventListener('input',u);pI.addEventListener('input',u);
+  $('#pk-save',p).addEventListener('click',async()=>{
+    const h=parseFloat(hI.value),pr=parseFloat(pI.value),dd=parseInt($('#pk-days',p).value)||0;
+    if(!(h>0)){toast('اكتب عدد الساعات');return;}
+    if(!(pr>=0)||pI.value===''){toast('اكتب سعر الباقة');return;}
+    const btn=$('#pk-save',p);btn.disabled=true;
+    try{
+      const pay=db.collection('payments').doc(),pk=db.collection('pkgs').doc(),name=$('#pk-name',p).value.trim()||'باقة';
+      await pay.set({customerId:cid,collectedBy:csel(),amount:pr,date:realToday(),note:'شراء '+name+' '+h+' ساعة',pkgId:pk.id,createdAt:Date.now()});
+      await pk.set({customerId:cid,name:name,minutes:Math.round(h*60),price:pr,unit:r2(pr/h),date:realToday(),expires:dd>0?addDays(realToday(),dd):'',paymentId:pay.id,createdAt:Date.now()});
+      closeSheet();toast('تم بيع الباقة');
+    }catch(e){btn.disabled=false;toast('تعذر الحفظ');}
+  });
+}
 function custLink(c){return S.cfg.baseUrl&&c.code?String(S.cfg.baseUrl).split('#')[0]+'#c-'+c.code:'';}
 function waNum(p){let d=String(p||'').replace(/\D/g,'');if(d.startsWith('00'))d=d.slice(2);else if(d.startsWith('0'))d='20'+d.slice(1);return d;}
 
@@ -387,6 +468,7 @@ function custDetail(){
     +'<div class="bal '+cls+'" style="margin-top:8px">'+(b.net<0?'عليه '+money(-b.net):b.net>0?'له '+money(b.net):'حسابه مظبوط')+'</div>'
     +'<small>إجمالي الحجوزات '+money(b.due)+' · إجمالي المدفوع '+money(b.paid)+(b.open?' · رصيد سابق '+(b.open>0?'له ':'عليه ')+money(Math.abs(b.open)):'')+'</small>'
     +'<div style="margin-top:12px"><button class="btn primary" data-act="pay" data-id="'+esc(c.id)+'">تسجيل دفعة</button></div></section>'
+    +pkgCard(c)
     +'<section class="card form"><h3>رابط حساب العميل (للعرض فقط)</h3>'
     +(link?'<div class="linkrow"><input id="linkbox" readonly value="'+esc(link)+'" aria-label="رابط الحساب"><button class="btn small" data-act="copyLink" data-link="'+esc(link)+'">نسخ</button><a class="btn small" target="_blank" rel="noopener" href="'+esc(wa)+'">إرسال واتساب</a></div><small>العميل يشوف حسابه بس، ومش بيقدر يعدّل أي حاجة.</small>'
       :'<p class="muted sm">الصق رابط البرنامج في تبويب "الإعدادات" عشان يظهر رابط الحساب هنا.</p>')+'</section>'
@@ -414,6 +496,7 @@ function settingsView(){
     +'<button class="btn primary" data-act="saveSettings">حفظ الإعدادات</button></section>'
     +'<section class="card form"><h3>نقل البيانات من النسخة القديمة</h3><small>اختار ملف migration.json المرفق، وبعدها اضغط استيراد. العملاء والحجوزات والدفعات بترجع بنفس روابطها.</small>'
     +'<input id="im-file" type="file" accept=".json,application/json"><button class="btn" data-act="importData">استيراد البيانات</button></section>'
+    +settingsExtra()
     +'<section class="card form"><h3>الحساب</h3><small>داخل بـ '+esc(authUser&&authUser.email||'')+'</small><button class="btn ghost" data-act="logout">تسجيل خروج</button></section>';
 }
 
@@ -425,6 +508,7 @@ function customerView(){
   const cls=b.net<0?'owe':b.net>0?'credit':'';
   return '<header class="head"><span class="muted sm">'+esc(S.cfg.name)+'</span><h1>'+esc(c.name)+'</h1></header>'
     +'<section class="card"><small>حسابك الحالي</small><div class="bal '+cls+'">'+(b.net<0?'عليك '+money(-b.net):b.net>0?'لك عندنا '+money(b.net):'حسابك مظبوط')+'</div>'
+    +(c.pkgLeft>0?'<div class="kv" style="margin-top:8px"><span class="muted">باقة الساعات المتبقية</span><strong>'+hoursTxt(c.pkgLeft)+(c.pkgExp?' · لحد '+esc(shortDate(c.pkgExp)):'')+'</strong></div>':'')
     +'<small>إجمالي الحجوزات '+money(b.due)+' · إجمالي ما دفعته '+money(b.paid)+(b.open?' · رصيد سابق '+(b.open>0?'لك ':'عليك ')+money(Math.abs(b.open)):'')+'</small></section>'
     +(up.length?'<section class="card"><h3>حجوزاتك الجاية</h3>'+up.map(x=>'<div class="led"><div><strong>'+dayLabel(x.date)+'</strong><small>'+fmtTime(x.start)+' إلى '+fmtTime(x.start+x.duration)+' · '+durLabel(x.duration)+'</small></div><div class="amt muted">بانتظار اللعب</div></div>').join('')+'</section>':'')
     +'<section class="card"><h3>كشف الحساب</h3>'+(rows.length?rows.map(r=>'<div class="led"><div><strong>'+esc(r.label)+'</strong><small>'+ledSub(r)+'</small></div>'
@@ -642,7 +726,182 @@ function staffField(id){
   if(id!=='cp-staff')return '';
   return '<p class="muted sm" style="margin:0">'+(S.role==='staff'?'المبلغ المدفوع هيتسجل في عهدتك لحد ما تورّده.':'المبلغ المدفوع هيتحسب في إيراد اليوم.')+'</p>';
 }
+/* ---------- notifications ---------- */
+const NOTI={seen:null},BASE_TITLE=document.title;
+function notiKeys(){
+  const k=new Map();
+  S.requests.filter(r=>r.status==='awaiting').forEach(r=>k.set('r'+r.id,'طلب حجز جديد'+(r.name?' من '+r.name:'')));
+  S.feedback.filter(x=>x.status==='new').forEach(x=>k.set('f'+x.id,'شكوى أو اقتراح جديد'));
+  S.remits.filter(r=>r.status==='pending').forEach(r=>k.set('m'+r.id,'توريد بانتظار موافقتك: '+money(r.amount)+' من '+(staffName(r.staffId)||'موظف')));
+  return k;
+}
+function setBadge(n){
+  try{document.title=(n?'('+n+') ':'')+BASE_TITLE;}catch(e){}
+  try{if(navigator.setAppBadge){if(n)navigator.setAppBadge(n);else navigator.clearAppBadge();}}catch(e){}
+}
+function beep(){
+  try{const A=window.AudioContext||window.webkitAudioContext;if(!A)return;const c=new A(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.setValueAtTime(0.15,c.currentTime);g.gain.exponentialRampToValueAtTime(0.001,c.currentTime+0.4);o.start();o.stop(c.currentTime+0.4);}catch(e){}
+}
+function sysNotify(title,body){
+  try{
+    if(!('Notification' in window)||Notification.permission!=='granted')return;
+    const opt={body:body,icon:'icon-192.png',tag:'pitch-new',renotify:true,lang:'ar',dir:'rtl'};
+    if(navigator.serviceWorker&&navigator.serviceWorker.getRegistration){
+      navigator.serviceWorker.getRegistration().then(r=>{if(r&&r.showNotification)r.showNotification(title,opt);else new Notification(title,opt);}).catch(()=>{try{new Notification(title,opt);}catch(e){}});
+    }else new Notification(title,opt);
+  }catch(e){}
+}
+function notifyScan(){
+  if(S.mode!=='owner'||S.role!=='admin'||!S.canWrite||!ready())return;
+  const keys=notiKeys();setBadge(keys.size);
+  if(NOTI.seen===null){NOTI.seen=new Set(keys.keys());return;}
+  const fresh=[];keys.forEach((t,k)=>{if(!NOTI.seen.has(k)){NOTI.seen.add(k);fresh.push(t);}});
+  if(!fresh.length)return;
+  const text=fresh.length===1?fresh[0]:fresh.length+' تنبيهات جديدة';
+  toast(text);beep();
+  if(document.hidden)sysNotify(S.cfg.name||'الملعب',text);
+}
+function notiCard(){
+  const sup=('Notification' in window),perm=sup?Notification.permission:'none';
+  return '<section class="card form"><h3>التنبيهات</h3><small>'
+    +(perm==='granted'?'التنبيهات شغالة: هتتنبّه (صوت وإشعار) لما يجي طلب حجز أو شكوى أو توريد، طول ما البرنامج مفتوح على الموبايل حتى لو في الخلفية.'
+      :perm==='denied'?'التنبيهات مقفولة من إعدادات المتصفح. افتح إعدادات الموقع وفعّل الإشعارات.'
+      :sup?'فعّل التنبيهات عشان يجيلك إشعار لما يجي طلب حجز أو شكوى أو توريد.':'المتصفح ده مش بيدعم الإشعارات.')
+    +'</small>'+(sup&&perm==='default'?'<button class="btn primary" data-act="notiOn">تفعيل التنبيهات</button>':'')
+    +'<small>ملاحظة: لو البرنامج مقفول تماماً الإشعار مش هيوصل، لأن ده محتاج خدمة سيرفر مدفوعة. العدّاد على اسم الصفحة بيبان لما تفتحه.</small></section>';
+}
+
+const AUDIT_ST={booked:'محجوز',done:'تم',cancelled:'ملغي',blocked:'محجوب'};
+function auditDescribe(col,id,op,data){
+  const d=data||{},arr={bookings:S.bookings,payments:S.payments,customers:S.customers,expenses:S.expenses,staff:S.staff,remittances:S.remits,requests:S.requests,feedback:S.feedback}[col];
+  const old=(arr&&arr.find(x=>x.id===id))||null,x=Object.assign({},old||{},d);
+  const verb=op==='delete'?'حذف':(op==='update'||old)?'عدّل':'أضاف';
+  const cn=cid=>{const c=S.customers.find(k=>k.id===cid);return c?c.name:'';};
+  let w='';
+  if(col==='bookings'){
+    w=x.status==='blocked'?'حجب وقت '+(x.reason||'')+' '+(x.date||'')+' '+(x.start!=null?fmtTime(+x.start):''):'حجز '+cn(x.customerId)+' '+(x.date||'')+' '+(x.start!=null?fmtTime(+x.start):'');
+    if(op==='update'&&d.status)w+=' ← '+(AUDIT_ST[d.status]||d.status);
+    if(op==='update'&&d.price!==undefined&&x.status!=='blocked')w+=' (السعر '+d.price+' ج)';
+  }
+  else if(col==='payments')w='دفعة '+(x.amount||0)+' ج '+cn(x.customerId)+(x.collectedBy?' (عهدة '+staffName(x.collectedBy)+')':'');
+  else if(col==='customers')w='عميل '+(x.name||'')+(d.openingBalance!==undefined?' (رصيد سابق '+d.openingBalance+')':'');
+  else if(col==='expenses')w='مصروف '+(x.amount||0)+' ج '+(x.cat||'');
+  else if(col==='remittances')w='توريد '+(x.amount||0)+' ج '+staffName(x.staffId)+(d.status?' ← '+(d.status==='received'?'اتستلم':'بانتظار'):'');
+  else if(col==='staff')w='موظف '+(x.name||'')+(d.archived?' (إلغاء)':'');
+  else if(col==='team')w='حساب دخول '+id;
+  else if(col==='settings')w='إعدادات الملعب';
+  else if(col==='requests')w='طلب حجز '+(x.name||'')+(d.status?' ← '+d.status:'');
+  else if(col==='feedback')w='شكوى/اقتراح'+(d.status?' ← '+d.status:'');
+  else if(col==='periods')w='فترة';
+  else if(col==='pkgs')w='باقة '+(x.name||'')+' '+((+x.minutes||0)/60)+' ساعة';
+  else if(col==='closes')w='قفل يوم '+(x.date||'')+' (فرق '+(x.diff||0)+' ج)';
+  else w=col;
+  return (verb+' '+w).trim().slice(0,300);
+}
+function writeAudit(text,col,id,op){
+  try{
+    if(!authUser||!rawDb)return;
+    rawDb.collection('audit').add({at:Date.now(),by:String(authUser.email||'').toLowerCase(),who:S.role==='staff'?(staffName(S.staffId)||'موظف'):'المدير',role:S.role||'',col:String(col||''),id:String(id||''),op:String(op||''),text:String(text||'').slice(0,300)}).catch(()=>{});
+  }catch(e){}
+}
+function auditSkip(col,k,data){
+  if(S.mode!=='owner'||!S.canWrite)return true;
+  if(col==='portal'||col==='busy'||col==='audit')return true;
+  if(k==='update'&&data&&Object.keys(data).length===1&&data.code!==undefined)return true;
+  return false;
+}
+function auditWrap(real){
+  function wrapRef(ref){
+    return new Proxy(ref,{get(t,k){
+      if(k==='set'||k==='update'||k==='delete'){
+        return async function(){
+          const a=arguments,p=String(t.path).split('/'),skip=auditSkip(p[0],k,a[0]);
+          const text=skip?'':auditDescribe(p[0],p[1],k,a[0]);
+          const r=await t[k].apply(t,a);
+          if(!skip)writeAudit(text,p[0],p[1],k);
+          return r;
+        };
+      }
+      const v=t[k];return typeof v==='function'?v.bind(t):v;
+    }});
+  }
+  function wrapColl(c){
+    return new Proxy(c,{get(t,k){
+      if(k==='doc')return function(id){return wrapRef(id===undefined?t.doc():t.doc(id));};
+      if(k==='add')return async function(d){
+        const skip=auditSkip(t.path,'set',d);
+        const text=skip?'':auditDescribe(t.path,'',  'set',d);
+        const r=await t.add(d);
+        if(!skip)writeAudit(text,t.path,r&&r.id,'set');
+        return r;
+      };
+      const v=t[k];return typeof v==='function'?v.bind(t):v;
+    }});
+  }
+  return {collection:n=>wrapColl(real.collection(n)),doc:p=>wrapRef(real.doc(p)),batch:()=>real.batch()};
+}
+function fmtStamp(ms){const d=new Date(ms);return d.toLocaleDateString('ar-EG-u-nu-latn',{day:'numeric',month:'short'})+' '+d.toLocaleTimeString('ar-EG-u-nu-latn',{hour:'numeric',minute:'2-digit'});}
+async function auditSheet(){
+  const p=openSheet('سجل العمليات','<div class="form"><p class="muted sm">آخر 150 عملية: أي إضافة أو تعديل أو حذف من المدير أو الموظفين.</p><div id="au-list"><p class="muted sm">جاري التحميل...</p></div></div>');
+  try{
+    const snap=await rawDb.collection('audit').orderBy('at','desc').limit(150).get();
+    const rows=snap.docs.map(d=>d.data());
+    $('#au-list',p).innerHTML=rows.length?rows.map(r=>'<div class="led"><div><strong>'+esc(r.text)+'</strong><small>'+esc(r.who||'')+' · '+esc(fmtStamp(r.at))+'</small></div></div>').join(''):'<p class="muted sm">لسه مفيش عمليات مسجلة.</p>';
+  }catch(e){$('#au-list',p).innerHTML='<p class="amt owe sm">تعذر تحميل السجل. اتأكد إنك نشرت قواعد Firebase الجديدة.</p>';}
+}
+
 function staffName(id){const s=S.staff.find(x=>x.id===id);return s?s.name:'';}
+function monthStats(ym){
+  const bs=S.bookings.filter(b=>b.date&&b.date.slice(0,7)===ym);
+  const hrs=a=>a.reduce((t,b)=>t+(+b.duration||0),0)/60;
+  const done=bs.filter(b=>stOf(b)==='done'),canc=bs.filter(b=>stOf(b)==='cancelled'),blk=bs.filter(b=>stOf(b)==='blocked'),play=bs.filter(b=>stOf(b)==='done'||stOf(b)==='booked');
+  const y=+ym.slice(0,4),m=+ym.slice(5),days=new Date(y,m,0).getDate();
+  const avail=Math.max(0,days*(S.cfg.close-S.cfg.open)-hrs(blk));
+  const wd=[0,0,0,0,0,0,0],hr={};
+  play.forEach(b=>{wd[(parseKey(b.date).getDay()+1)%7]+=b.duration/60;for(let t=b.start;t<b.start+b.duration;t+=15){const h=Math.floor(t/60);hr[h]=(hr[h]||0)+0.25;}});
+  const charged=canc.filter(b=>b.charged),billed=done.concat(charged),cust={};
+  billed.forEach(b=>{const x=cust[b.customerId]||(cust[b.customerId]={v:0,h:0});x.v+=+b.price||0;if(stOf(b)==='done')x.h+=b.duration/60;});
+  const col=r2(S.payments.filter(p=>p.date&&p.date.slice(0,7)===ym).reduce((t,p)=>t+(+p.amount||0),0));
+  const exp=r2(S.expenses.filter(e=>e.date&&e.date.slice(0,7)===ym).reduce((t,e)=>t+(+e.amount||0),0));
+  const doneH=hrs(done),doneV=r2(done.reduce((t,b)=>t+(+b.price||0),0));
+  return {days:days,avail:avail,playH:hrs(play),occ:avail>0?hrs(play)/avail:0,nDone:done.length,nCanc:canc.length,nCharged:charged.length,chargedV:r2(charged.reduce((t,b)=>t+(+b.price||0),0)),earned:r2(billed.reduce((t,b)=>t+(+b.price||0),0)),col:col,exp:exp,net:r2(col-exp),avgH:doneH>0?Math.round(doneV/doneH):0,doneH:doneH,wd:wd,hr:hr,cust:cust};
+}
+function rpBars(items){
+  const mx=Math.max.apply(null,items.map(i=>i.v).concat([0.0001]));
+  return items.map(i=>'<div class="rp-row"><span class="rp-l">'+esc(i.l)+'</span><span class="rp-b"><i style="width:'+Math.round(i.v/mx*100)+'%"></i></span><span class="rp-v">'+esc(i.t)+'</span></div>').join('');
+}
+function rpDelta(cur,prev){
+  if(!(prev>0))return '';
+  const p=Math.round((cur-prev)/prev*100);
+  return '<small class="muted">'+(p>0?'أعلى بـ '+p+'٪':p<0?'أقل بـ '+(-p)+'٪':'زي')+' من الشهر اللي قبله</small>';
+}
+function reportsView(){
+  S.rpm=S.rpm||bizToday().slice(0,7);
+  const q=S.rpm.split('-').map(Number),first=new Date(q[0],q[1]-1,1,12),title=first.toLocaleDateString('ar-EG-u-nu-latn',{month:'long',year:'numeric'});
+  const pv=new Date(q[0],q[1]-2,1,12),prev=monthStats(pv.getFullYear()+'-'+pad(pv.getMonth()+1)),st=monthStats(S.rpm);
+  const wdn=['السبت','الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة'];
+  const h1=v=>(Math.round(v*10)/10)+' س';
+  const hoursItems=[];for(let h=S.cfg.open;h<S.cfg.close;h++)hoursItems.push({l:fmtHour(h*60),v:st.hr[h]||0,t:h1(st.hr[h]||0)});
+  const top=Object.keys(st.cust).map(id=>{const c=S.customers.find(x=>x.id===id);return {l:c?c.name:'عميل محذوف',v:st.cust[id].v,t:money(st.cust[id].v),h:st.cust[id].h};}).sort((a,b)=>b.v-a.v).slice(0,5);
+  const wdMax=Math.max.apply(null,st.wd),wdMin=Math.min.apply(null,st.wd);
+  const hMax=hoursItems.slice().sort((a,b)=>b.v-a.v)[0],hMin=hoursItems.slice().sort((a,b)=>a.v-b.v)[0];
+  const tips=[];
+  if(st.playH>0){
+    if(wdMax>0)tips.push('أكتر يوم زحمة: '+wdn[st.wd.indexOf(wdMax)]+' ('+h1(wdMax)+').');
+    if(wdMin<wdMax)tips.push('أضعف يوم: '+wdn[st.wd.indexOf(wdMin)]+' ('+h1(wdMin)+'). ممكن تعمله عرض أو خصم.');
+    if(hMax&&hMax.v>0)tips.push('أكتر ساعة طلب عليها: '+hMax.l+'.');
+    if(hMin&&hMin.v<hMax.v)tips.push('أقل ساعة طلب عليها: '+hMin.l+'.');
+  }
+  return '<div class="datenav"><button class="btn ghost small" data-act="rpMonth" data-m="-1">الشهر السابق</button><h2 style="text-align:center">'+title+'</h2><button class="btn ghost small" data-act="rpMonth" data-m="1">الشهر التالي</button></div>'
+    +'<div class="summary"><div><small>الإشغال</small><b>'+Math.round(st.occ*100)+'٪</b></div><div><small>ساعات اللعب والحجز</small><b>'+h1(st.playH)+'</b></div><div><small>متوسط سعر الساعة</small><b>'+money(st.avgH)+'</b></div></div>'
+    +rpDelta(st.playH,prev.playH)
+    +'<div class="summary"><div><small>إيراد الحجوزات</small><b>'+money(st.earned)+'</b></div><div><small>المحصّل</small><b>'+money(st.col)+'</b></div><div><small>المصاريف</small><b>'+money(st.exp)+'</b></div></div>'
+    +'<div class="two-stat"><div><small>صافي الشهر (محصّل − مصاريف)</small><b class="amt '+(st.net<0?'owe':'credit')+'">'+money(st.net)+'</b>'+rpDelta(st.net,prev.net)+'</div><div><small>حجوزات تمت / ملغية</small><b>'+st.nDone+' / '+st.nCanc+'</b><small class="muted">'+(st.nCharged?st.nCharged+' إلغاء اتحسب ('+money(st.chargedV)+')':'من غير إلغاء محسوب')+'</small></div></div>'
+    +(tips.length?'<section class="card"><h3>ملاحظات</h3>'+tips.map(t=>'<p style="margin:4px 0">'+esc(t)+'</p>').join('')+'</section>':'')
+    +'<section class="card"><h3>الأيام (ساعات)</h3>'+rpBars(wdn.map((n,i)=>({l:n,v:st.wd[i],t:h1(st.wd[i])})))+'</section>'
+    +'<section class="card"><h3>الساعات</h3>'+rpBars(hoursItems)+'</section>'
+    +'<section class="card"><h3>أفضل العملاء</h3>'+(top.length?rpBars(top):'<p class="muted sm">مفيش حجوزات تمت في الشهر ده.</p>')+'</section>';
+}
 function revDay(k){
   const pays=S.payments.filter(p=>p.date===k),exps=S.expenses.filter(e=>e.date===k);
   const col=r2(pays.reduce((a,p)=>a+(+p.amount||0),0)),ex=r2(exps.reduce((a,e)=>a+(+e.amount||0),0));
@@ -659,7 +918,7 @@ function staffBal(id){
   const col=sum(S.payments.filter(p=>p.collectedBy===id));
   const rec=sum(S.remits.filter(r=>r.staffId===id&&r.status==='received'));
   const pend=sum(S.remits.filter(r=>r.staffId===id&&r.status==='pending'));
-  return {col:col,rec:rec,pend:pend,held:r2(col-rec)};
+  const s0=S.staff.find(x=>x.id===id)||{},op0=r2(+s0.openingHeld||0);return {col:col,rec:rec,pend:pend,open:op0,held:r2(col+op0-rec)};
 }
 function revView(){
   S.rmonth=S.rmonth||bizToday().slice(0,7);
@@ -673,7 +932,8 @@ function revView(){
   }).join('');
   const rows=days.map(k=>{
     const x=revDay(k);
-    return '<button class="row" data-act="revDay" data-d="'+k+'"><span><strong>'+dayLabel(k)+'</strong><small>محصّل '+money(x.col)+' · مصاريف '+money(x.ex)+'</small></span><span class="pill '+(x.net<0?'owe':'credit')+'">صافي '+money(x.net)+'</span></button>';
+    const cl=S.closes.filter(c=>c.date===k),cd=cl.reduce((a,c)=>a+(+c.diff||0),0);
+    return '<button class="row" data-act="revDay" data-d="'+k+'"><span><strong>'+dayLabel(k)+'</strong><small>محصّل '+money(x.col)+' · مصاريف '+money(x.ex)+(cl.length?' · '+(cd<0?'عجز '+money(-cd):cd>0?'زيادة '+money(cd):'اتقفل ومظبوط'):'')+'</small></span><span class="pill '+(x.net<0?'owe':'credit')+'">صافي '+money(x.net)+'</span></button>';
   }).join('');
   return '<section class="card"><div class="dayline"><h3>الفلوس مع الموظفين</h3><button class="btn small ghost" data-act="newStaff">موظف جديد</button></div>'
     +(staffList.length?'<div class="list" style="margin-top:8px">'+staffRows+'</div>':'<p class="muted sm" style="margin-top:6px">ضيف الموظفين اللي بيسجلوا الحجوزات والدفعات، وفلوسهم بتظهر هنا في عهدتهم.</p>')+'</section>'
@@ -682,6 +942,39 @@ function revView(){
     +'<div class="dayline"><h2>أيام الشهر</h2><button class="btn primary small" data-act="newExpense">تسجيل مصروف</button></div>'
     +(days.length?'<div class="list">'+rows+'</div>':'<div class="empty">مفيش إيرادات ولا مصاريف في الشهر ده.</div>')
     +'<small>المحصّل هو الفلوس اللي اتدفعت فعلاً في اليوم ده (دفعات وعرابين). والصافي = المحصّل − مصاريف اليوم.</small>';
+}
+function closeExpected(x){
+  const m={mgr:0};
+  x.pays.forEach(p=>{const k=p.collectedBy||'mgr';m[k]=(m[k]||0)+(+p.amount||0);});
+  m.mgr=(m.mgr||0)-x.ex;
+  return Object.keys(m).map(k=>({k:k,name:k==='mgr'?'المدير':(staffName(k)||'موظف'),exp:r2(m[k])}));
+}
+function closeHtml(date,x){
+  const rows=closeExpected(x).filter(r=>r.k!=='mgr'||r.exp!==0||S.closes.some(c=>c.id===date+'_mgr'));
+  if(!rows.length)return '';
+  return '<div><h3>قفل اليوم (مقارنة الدرج)</h3><small>اكتب الفلوس اللي موجودة فعلاً مع كل واحد. المتوقع = اللي استلمه (والمدير بعد خصم المصاريف).</small>'
+    +rows.map(r=>{
+      const cl=S.closes.find(c=>c.id===date+'_'+r.k);
+      return '<div class="cl-row"><div><strong>'+esc(r.name)+'</strong><small>المتوقع '+money(r.exp)+(cl?' · '+(cl.diff<0?'<span class="amt owe">عجز '+money(-cl.diff)+'</span>':cl.diff>0?'<span class="amt credit">زيادة '+money(cl.diff)+'</span>':'مظبوط'):'')+'</small></div>'
+        +'<input class="cl-in" data-k="'+esc(r.k)+'" type="number" inputmode="decimal" min="0" step="any" placeholder="الموجود" aria-label="الموجود مع '+esc(r.name)+'" value="'+(cl?esc(cl.counted):'')+'">'
+        +'<button class="btn small cl-save" data-k="'+esc(r.k)+'">'+(cl?'تعديل':'قفل')+'</button></div>';
+    }).join('')+'</div>';
+}
+function bindClose(p,date,x){
+  p.querySelectorAll('.cl-save').forEach(btn=>btn.addEventListener('click',async()=>{
+    const k=btn.dataset.k,inp=p.querySelector('.cl-in[data-k="'+k+'"]'),v=parseFloat(inp.value);
+    if(!(v>=0)){toast('اكتب الفلوس الموجودة');return;}
+    const row=closeExpected(x).find(r=>r.k===k);if(!row)return;
+    btn.disabled=true;
+    try{
+      await db.doc('closes/'+date+'_'+k).set({date:date,who:k,expected:row.exp,counted:r2(v),diff:r2(v-row.exp),by:String(authUser&&authUser.email||''),at:Date.now()});
+      closeSheet();toast('تم قفل اليوم');setTimeout(()=>daySheet(date),350);
+    }catch(e){btn.disabled=false;toast('تعذر الحفظ');}
+  }));
+}
+function shortHtml(id){
+  const t=r2(S.closes.filter(c=>c.who===id).reduce((a,c)=>a+(+c.diff||0),0));
+  return t?'<div class="kv"><span class="muted">'+(t<0?'عجز':'زيادة')+' في قفل الأيام</span><strong class="amt '+(t<0?'owe':'credit')+'">'+money(Math.abs(t))+'</strong></div>':'';
 }
 function daySheet(date){
   const x=revDay(date),cm=new Map(S.customers.map(c=>[c.id,c]));
@@ -694,8 +987,10 @@ function daySheet(date){
     +(played.length?'<small>حجوزات اتلعبت: '+played.length+' بقيمة '+money(playedSum)+' (المحسوب مش بالضرورة اتدفع)</small>':'')
     +'<div><h3>الدفعات</h3>'+(payRows||'<p class="muted sm">مفيش دفعات في اليوم ده.</p>')+'</div>'
     +'<div><h3>المصاريف</h3>'+(expRows||'<p class="muted sm">مفيش مصاريف في اليوم ده.</p>')+'</div>'
+    +closeHtml(date,x)
     +'<button class="btn primary" id="dy-exp">تسجيل مصروف في اليوم ده</button>');
   $('#dy-exp',p).addEventListener('click',()=>{closeSheet();expenseSheet(date);});
+  bindClose(p,date,x);
   p.querySelectorAll('.ex-del').forEach(btn=>{
     let a=false;
     btn.addEventListener('click',async()=>{
@@ -751,7 +1046,8 @@ function staffSheet(id){
   const open=Math.max(0,r2(b.held-b.pend));
   const p=openSheet(s.name,
     '<div class="form"><div class="kv"><span class="muted">معاه دلوقتي</span><strong class="amt '+(b.held>0?'owe':'')+'">'+money(b.held)+'</strong></div>'
-    +'<div class="kv"><span class="muted">إجمالي اللي جمعه</span><strong>'+money(b.col)+'</strong></div>'
+    +(b.open?'<div class="kv"><span class="muted">رصيد من فترة سابقة</span><strong>'+money(b.open)+'</strong></div>':'')
+    +shortHtml(id)+'<div class="kv"><span class="muted">إجمالي اللي جمعه</span><strong>'+money(b.col)+'</strong></div>'
     +'<div class="kv"><span class="muted">اللي اتورّد واتستلم</span><strong>'+money(b.rec)+'</strong></div>'
     +(b.pend>0?'<div class="kv"><span class="muted">توريد بانتظار استلامك</span><strong>'+money(b.pend)+'</strong></div>':'')
     +'<div class="card form"><h3>تسجيل توريد</h3><div class="field"><label for="rm-amt">المبلغ اللي ورّده (ج)</label><input id="rm-amt" type="number" inputmode="decimal" min="0" step="any" value="'+(open>0?open:'')+'"></div>'
@@ -816,6 +1112,36 @@ function staffSheet(id){
 }
 
 /* ---------- sheets ---------- */
+function blockNewSheet(){
+  const date=S.date,o=S.cfg.open*60,c=S.cfg.close*60;
+  const day=()=>S.bookings.filter(b=>b.date===date&&isActive(b));
+  const free=[];for(let t=o;t+15<=c;t+=15){if(!day().some(b=>t>=b.start&&t<b.start+b.duration))free.push(t);}
+  if(!free.length){toast('اليوم كله محجوز');return;}
+  const p=openSheet('حجب وقت · '+dayLabel(date),
+    '<div class="form"><div class="field"><label for="bl-start">من الساعة</label><select id="bl-start">'+free.map(t=>'<option value="'+t+'">'+fmtTime(t)+'</option>').join('')+'</select></div>'
+    +'<div class="field"><label for="bl-dur">المدة بالدقائق</label><input id="bl-dur" type="number" inputmode="numeric" min="15" step="15" value="60"></div>'
+    +'<div class="field"><label for="bl-reason">السبب</label><input id="bl-reason" placeholder="صيانة، مطر، بطولة..." autocomplete="off"></div>'
+    +'<div class="field"><label for="bl-days">يتكرر كام يوم ورا بعض</label><input id="bl-days" type="number" inputmode="numeric" min="1" max="60" value="1"><small>1 = اليوم ده بس.</small></div>'
+    +'<small>الوقت المحجوب بيظهر للعملاء مشغول ومبيقدروش يطلبوه.</small><button class="btn primary" id="bl-save">حفظ</button></div>');
+  $('#bl-save',p).addEventListener('click',async()=>{
+    const start=+$('#bl-start',p).value,dur=Math.max(15,Math.round((parseFloat($('#bl-dur',p).value)||60)/15)*15),days=Math.min(60,Math.max(1,parseInt($('#bl-days',p).value)||1)),reason=$('#bl-reason',p).value.trim().slice(0,80);
+    if(start+dur>c){toast('المدة بتعدّي نهاية اليوم');return;}
+    const dates=[],clash=[];
+    for(let i=0;i<days;i++){const d=addDays(date,i);if(S.bookings.some(x=>x.date===d&&isActive(x)&&x.start<start+dur&&x.start+x.duration>start))clash.push(d);else dates.push(d);}
+    if(!dates.length){toast('الوقت ده محجوز في الأيام دي');return;}
+    const btn=$('#bl-save',p);btn.disabled=true;
+    try{
+      for(let i=0;i<dates.length;i+=10)await Promise.all(dates.slice(i,i+10).map(d=>db.collection('bookings').doc().set({date:d,start:start,duration:dur,status:'blocked',reason:reason,createdAt:Date.now()})));
+      closeSheet();toast('تم حجب '+dates.length+(dates.length>1?' يوم':' وقت')+(clash.length?' وتخطّينا '+clash.length+' فيهم حجوزات':''));
+    }catch(e){btn.disabled=false;toast('تعذر الحفظ');}
+  });
+}
+function blockSheet(b){
+  const p=openSheet('وقت محجوب','<div class="form"><div class="kv"><span class="muted">اليوم</span><strong>'+dayLabel(b.date)+'</strong></div><div class="kv"><span class="muted">الوقت</span><strong>'+fmtTime(b.start)+' إلى '+fmtTime(b.start+b.duration)+'</strong></div><div class="kv"><span class="muted">السبب</span><strong>'+esc(b.reason||'—')+'</strong></div><button class="btn danger adm" id="bl-del">فتح الوقت (إلغاء الحجب)</button></div>');
+  const del=$('#bl-del',p);let a=false;
+  del.addEventListener('click',async()=>{if(!a){a=true;del.textContent='اضغط تاني للتأكيد';return;}try{await db.doc('bookings/'+b.id).delete();closeSheet();toast('اتفتح الوقت');}catch(e){toast('تعذر الفتح');}});
+}
+
 function closeSheet(){$('#sheet').innerHTML='';}
 function openSheet(title,body){
   const r=$('#sheet');
@@ -900,6 +1226,7 @@ function bookingSheet(preStart){
 
 function bookingDetail(id){
   const b=S.bookings.find(x=>x.id===id);if(!b)return;
+  if(stOf(b)==='blocked'){blockSheet(b);return;}
   if(stOf(b)==='booked'){pendingSheet(b);return;}
   if(stOf(b)==='cancelled'){cancelledSheet(b);return;}
   const c=S.customers.find(x=>x.id===b.customerId),bal=balOf(balances(),b.customerId);
@@ -937,6 +1264,7 @@ function pendingSheet(b){
     +'<div class="kv"><span class="muted">السعر المتوقع</span><strong>'+money(b.listPrice||0)+'</strong></div>'
     +(dep>0?'<div class="kv"><span class="muted">عربون مدفوع</span><strong>'+money(dep)+'</strong></div>':'')
     +'<div class="kv"><span class="muted">حساب العميل</span>'+pill(bal.net,false)+'</div>'
+    +(c&&waNum(c.phone)?'<a class="btn" target="_blank" rel="noopener" href="'+esc(reminderLink(b,c))+'">تذكير العميل على واتساب</a>':'')
     +'<button class="btn primary" id="bp-done">تم اللعب</button>'
     +'<button class="btn" id="bp-cancel">إلغاء الحجز</button>'
     +'<div class="field"><label for="bp-note">ملاحظة</label><input id="bp-note" value="'+esc(b.note||'')+'"></div>'
@@ -964,11 +1292,13 @@ function completeSheet(id){
   const bk=S.bookings.find(x=>x.id===id);if(!bk)return;
   const c=S.customers.find(x=>x.id===bk.customerId);if(!c)return;
   const net0=balOf(balances(),c.id).net,list=+bk.listPrice||listPrice(bk.start,bk.duration);
+  const pst=pkgState(c.id),pkgLeft=pst.left;let pkgOn=false,pkgCov=0;
   const dep=S.payments.filter(x=>x.bookingId===id).reduce((a,x)=>a+(+x.amount||0),0);
   const p=openSheet('تسجيل اللعب · تم',
     '<div class="form"><div class="kv"><span class="muted">العميل</span><strong>'+esc(c.name)+'</strong></div>'
     +'<div class="kv"><span class="muted">'+dayLabel(bk.date)+'</span><strong>'+fmtTime(bk.start)+' · '+durLabel(bk.duration)+'</strong></div>'
     +'<div class="kv"><span class="muted">السعر حسب سعر الساعة</span><strong>'+money(list)+'</strong></div>'
+    +(pkgLeft>0?'<div class="field"><label class="chk"><input type="checkbox" id="cp-pkg"> خصم من باقة العميل (متبقي '+hoursTxt(pkgLeft)+')</label></div>':'')
     +(dep>0?'<div class="kv"><span class="muted">عربون مدفوع قبل كده</span><strong>'+money(dep)+'</strong></div>':'')
     +'<div class="two"><div class="field"><label for="cp-disc">خصم (اختياري)</label><input id="cp-disc" type="number" inputmode="decimal" min="0" step="any"></div>'
     +'<div class="field"><label for="cp-dunit">نوع الخصم</label><select id="cp-dunit"><option value="amt">جنيه</option><option value="pct">نسبة %</option></select></div></div>'
@@ -984,13 +1314,20 @@ function completeSheet(id){
   priceI.value=String(list);after();
   priceI.addEventListener('input',()=>{const v=parseFloat(priceI.value);if(v>=0){const x=r2(list-v);discI.value=x>0?String(x):'';unitS.value='amt';}after();});
   discI.addEventListener('input',calc);unitS.addEventListener('change',calc);paidI.addEventListener('input',after);
+  const pkI=$('#cp-pkg',p);
+  if(pkI)pkI.addEventListener('change',()=>{
+    pkgOn=pkI.checked;
+    if(pkgOn){pkgCov=Math.min(bk.duration,pkgLeft);const unit=pst.unit>0?pst.unit:list/Math.max(0.25,bk.duration/60);priceI.value=String(r2(pkgCov/60*unit+list*(bk.duration-pkgCov)/bk.duration));discI.value='';}
+    else{pkgCov=0;calc();}
+    after();
+  });
   $('#cp-all',p).addEventListener('click',()=>{const pr=parseFloat(priceI.value)||0;paidI.value=String(Math.max(0,r2(pr-dep)));after();});
   $('#cp-save',p).addEventListener('click',async()=>{
     const price=parseFloat(priceI.value);if(!(price>=0)){toast('اكتب المبلغ المحسوب');return;}
     const paid=parseFloat(paidI.value)||0;if(paid<0){toast('المبلغ المدفوع غير صحيح');return;}
     const btn=$('#cp-save',p);btn.disabled=true;
     try{
-      await db.doc('bookings/'+id).update({status:'done',price:price,listPrice:list,discount:Math.max(0,r2(list-price)),doneAt:Date.now()});
+      await db.doc('bookings/'+id).update({status:'done',price:price,listPrice:list,discount:Math.max(0,r2(list-price)),pkgMin:pkgOn?pkgCov:0,doneAt:Date.now()});
       if(paid>0)await db.collection('payments').doc().set({customerId:c.id,bookingId:id,collectedBy:csel(p,'#cp-staff'),amount:paid,date:realToday(),note:'دفعة بعد اللعب',createdAt:Date.now()});
       closeSheet();toast('تم تسجيل الحجز');
     }catch(e){btn.disabled=false;toast('تعذر الحفظ، حاول تاني');}
@@ -1102,6 +1439,129 @@ async function copyText(txt){
   try{await navigator.clipboard.writeText(txt);toast('تم نسخ الرابط');}
   catch(e){const i=$('#linkbox');if(i){i.focus();i.select();}toast('حدد الرابط وانسخه يدوياً');}
 }
+function buildBackup(){
+  const o={app:'pitch',version:1,exportedAt:new Date().toISOString(),customers:{},bookings:{},payments:{},expenses:{},staff:{},remittances:{},requests:{},feedback:{},periods:{},pkgs:{},closes:{},settings:{main:Object.assign({},S.cfg)}};
+  delete o.settings.main.baseUrl;
+  const put=(k,arr)=>arr.forEach(x=>{const c=Object.assign({},x);delete c.id;o[k][x.id]=c;});
+  put('customers',S.customers);put('bookings',S.bookings);put('payments',S.payments);put('expenses',S.expenses);put('staff',S.staff);put('remittances',S.remits);put('requests',S.requests);put('feedback',S.feedback);put('periods',S.periods);put('pkgs',S.pkgs);put('closes',S.closes);
+  return o;
+}
+function downloadFile(name,text,type){
+  const blob=new Blob([text],{type:type||'application/json'}),u=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=u;a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(()=>{URL.revokeObjectURL(u);a.remove();},1500);
+}
+function doBackup(){
+  downloadFile('pitch-backup-'+realToday()+'.json',JSON.stringify(buildBackup()));
+  try{localStorage.setItem('pitch_last_backup',String(Date.now()));}catch(e){}
+  S.backedUp=true;toast('تم تنزيل النسخة الاحتياطية');render(true);
+}
+function csvBalances(){
+  const bal=balances(),q=v=>{let s=String(v==null?'':v);if(/^[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+  const rows=[['الاسم','الموبايل','إجمالي الحجوزات','إجمالي المدفوع','رصيد سابق','الصافي (سالب = عليه)']];
+  S.customers.slice().sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ar')).forEach(c=>{const b=balOf(bal,c.id);rows.push([c.name,c.phone||'',b.due,b.paid,b.open,b.net]);});
+  return '﻿'+rows.map(r=>r.map(q).join(',')).join('\r\n');
+}
+function lastBackup(){try{return +localStorage.getItem('pitch_last_backup')||0;}catch(e){return 0;}}
+function backupBanner(){
+  if(S.role!=='admin')return '';
+  const last=lastBackup(),days=last?Math.floor((Date.now()-last)/86400000):null;
+  if(last&&days<7)return '';
+  return '<div class="card nb"><span>'+(last?'عدّى '+days+' يوم من آخر نسخة احتياطية.':'لسه ما عملتش نسخة احتياطية من بياناتك.')+'</span><button class="btn small" data-act="backupNow">نزّل نسخة دلوقتي</button></div>';
+}
+
+/* ---------- new period ---------- */
+function periodPlan(cut){
+  const unresolved=S.bookings.filter(b=>stOf(b)==='booked'&&b.date<=cut);
+  const arch=S.bookings.filter(b=>b.date<=cut&&stOf(b)!=='booked'),archIds=new Set(arch.map(b=>b.id));
+  const keptIds=new Set(S.bookings.filter(b=>!archIds.has(b.id)).map(b=>b.id));
+  const payArch=S.payments.filter(p=>p.date<=cut&&!(p.bookingId&&keptIds.has(p.bookingId)));
+  const expArch=S.expenses.filter(e=>e.date<=cut),remArch=S.remits.filter(r=>r.status==='received'&&r.date<=cut);
+  const dp={},dd={},sc={};
+  payArch.forEach(p=>{dp[p.customerId]=(dp[p.customerId]||0)+(+p.amount||0);if(p.collectedBy)sc[p.collectedBy]=(sc[p.collectedBy]||0)+(+p.amount||0);});
+  arch.forEach(b=>{if(counted(b))dd[b.customerId]=(dd[b.customerId]||0)+(+b.price||0);});
+  remArch.forEach(r=>{sc[r.staffId]=(sc[r.staffId]||0)-(+r.amount||0);});
+  const carry={},staffCarry={};
+  S.customers.forEach(c=>{const o=r2(+c.openingBalance||0),v=r2(o+(dp[c.id]||0)-(dd[c.id]||0));if(v!==o)carry[c.id]=v;});
+  S.staff.forEach(s=>{if(sc[s.id]!==undefined)staffCarry[s.id]=r2((+s.openingHeld||0)+sc[s.id]);});
+  const done=arch.filter(b=>stOf(b)==='done'),canc=arch.filter(b=>stOf(b)==='cancelled');
+  const col=r2(payArch.reduce((t,p)=>t+(+p.amount||0),0)),ex=r2(expArch.reduce((t,e)=>t+(+e.amount||0),0));
+  const dates=arch.map(b=>b.date).concat(payArch.map(p=>p.date),expArch.map(e=>e.date)).filter(Boolean).sort();
+  const clArch=S.closes.filter(x=>(x.date||'')<=cut),pkArch=S.pkgs.filter(x=>(x.date||'')<=cut),pkgCarry={},tdy=bizToday();
+  new Set(pkArch.map(x=>x.customerId)).forEach(cid=>{
+    const mine=pkArch.filter(x=>x.customerId===cid),live=mine.filter(x=>!x.expires||x.expires>=tdy),dead=mine.filter(x=>x.expires&&x.expires<tdy);
+    const sm=a=>a.reduce((t,x)=>t+(+x.minutes||0),0);
+    const used=arch.filter(b=>b.customerId===cid&&stOf(b)==='done').reduce((t,b)=>t+(+b.pkgMin||0),0);
+    const left=Math.max(0,sm(live)-Math.max(0,used-sm(dead)));
+    if(left>0){const last=live.slice().sort((a,z)=>(z.createdAt||0)-(a.createdAt||0))[0];pkgCarry[cid]={minutes:left,unit:+last.unit||0,expires:live.map(x=>x.expires).filter(Boolean).sort()[0]||''};}
+  });
+  const del={bookings:arch.map(b=>b.id),payments:payArch.map(p=>p.id),expenses:expArch.map(e=>e.id),remittances:remArch.map(r=>r.id),closes:clArch.map(x=>x.id),pkgs:pkArch.map(x=>x.id)};
+  return {unresolved:unresolved,carry:carry,staffCarry:staffCarry,pkgCarry:pkgCarry,del:del,n:del.bookings.length+del.payments.length+del.expenses.length+del.remittances.length+del.closes.length+del.pkgs.length,
+    summary:{from:dates[0]||cut,to:cut,collected:col,expenses:ex,net:r2(col-ex),done:done.length,cancelled:canc.length,hours:r2(done.reduce((t,b)=>t+(+b.duration||0),0)/60),earned:r2(arch.filter(counted).reduce((t,b)=>t+(+b.price||0),0))}};
+}
+async function applyPeriod(id,doc){
+  const ops=[],D=doc.del||{};
+  Object.keys(doc.carry||{}).forEach(cid=>ops.push(b=>b.set(rawDb.doc('customers/'+cid),{openingBalance:doc.carry[cid]},{merge:true})));
+  Object.keys(doc.staffCarry||{}).forEach(sid=>ops.push(b=>b.set(rawDb.doc('staff/'+sid),{openingHeld:doc.staffCarry[sid]},{merge:true})));
+  Object.keys(doc.pkgCarry||{}).forEach(cid=>{const k=doc.pkgCarry[cid];ops.push(b=>b.set(rawDb.doc('pkgs/carry_'+id+'_'+cid),{customerId:cid,name:'رصيد سابق',minutes:k.minutes,price:0,unit:k.unit,date:doc.cutoff,expires:k.expires||'',carry:true,createdAt:Date.now()}));});
+  ['bookings','payments','expenses','remittances','closes','pkgs'].forEach(col=>(D[col]||[]).forEach(i=>ops.push(b=>b.delete(rawDb.doc(col+'/'+i)))));
+  ops.push(b=>b.update(rawDb.doc('periods/'+id),{status:'done',doneAt:Date.now()}));
+  for(let i=0;i<ops.length;i+=450){const b=rawDb.batch();ops.slice(i,i+450).forEach(f=>f(b));await b.commit();}
+  writeAudit('إغلاق فترة لحد '+doc.cutoff+' ('+(D.bookings||[]).length+' حجز، '+(D.payments||[]).length+' دفعة)','periods',id,'update');
+}
+function resumePeriod(id){
+  const x=S.periods.find(p=>p.id===id);if(!x)return;
+  applyPeriod(id,x).then(()=>toast('تم إكمال الإغلاق'),()=>toast('تعذر الإكمال، حاول تاني'));
+}
+function periodSheet(){
+  if(S.periods.some(x=>x.status==='running')){toast('فيه إغلاق ما اتمّش، كمّله الأول');return;}
+  let cut=bizToday(),plan=null,bk=false;
+  const p=openSheet('فترة جديدة',
+    '<div class="form"><p class="muted sm">الإغلاق بيقفل الفترة القديمة وبيبدأ فترة جديدة من الأول: الحجوزات والدفعات والمصاريف القديمة بتتشال من البرنامج، ورصيد كل عميل بيتنقل كـ"رصيد سابق"، وعهدة كل موظف بتتنقل لحسابه. الحجوزات الجاية (وعربونها) بتفضل زي ما هي.</p>'
+    +'<div class="card form"><h3>1) نسخة احتياطية (لازم)</h3><button class="btn" id="pd-bk">نزّل نسخة احتياطية</button><small id="pd-bkst">لسه ما نزّلتش النسخة.</small></div>'
+    +'<div class="card form"><h3>2) اقفل لحد يوم</h3><div class="field"><label for="pd-date">آخر يوم في الفترة القديمة</label><input id="pd-date" type="date" value="'+cut+'" max="'+bizToday()+'"></div><div id="pd-sum"></div></div>'
+    +'<div class="card form"><h3>3) التأكيد</h3><div class="field"><label for="pd-conf">اكتب كلمة: تأكيد</label><input id="pd-conf" autocomplete="off"></div></div>'
+    +'<button class="btn danger" id="pd-go" disabled>إغلاق الفترة وبدء فترة جديدة</button></div>');
+  const go=$('#pd-go',p);
+  function refresh(){
+    plan=periodPlan(cut);
+    const s=plan.summary;
+    $('#pd-sum',p).innerHTML=plan.unresolved.length
+      ?'<p class="amt owe sm">فيه '+plan.unresolved.length+' حجز لحد اليوم ده لسه ما اتسجلش "تم" أو "إلغاء". سجّلهم الأول أو اختار يوم أقدم.</p>'
+      :'<div class="kv"><span class="muted">هيتشال</span><strong>'+plan.del.bookings.length+' حجز · '+plan.del.payments.length+' دفعة · '+plan.del.expenses.length+' مصروف</strong></div>'
+       +'<div class="kv"><span class="muted">المحصّل / المصاريف</span><strong>'+money(s.collected)+' / '+money(s.expenses)+'</strong></div>'
+       +'<div class="kv"><span class="muted">أرصدة هتتنقل</span><strong>'+Object.keys(plan.carry).length+' عميل · '+Object.keys(plan.staffCarry).length+' موظف</strong></div>';
+    go.disabled=!(bk&&$('#pd-conf',p).value.trim()==='تأكيد'&&!plan.unresolved.length&&plan.n>0);
+  }
+  $('#pd-bk',p).addEventListener('click',()=>{doBackup();bk=true;$('#pd-bkst',p).textContent='تم تنزيل النسخة. احتفظ بيها في مكان آمن.';refresh();});
+  $('#pd-date',p).addEventListener('change',e=>{cut=e.target.value||cut;if(cut>bizToday())cut=bizToday();refresh();});
+  $('#pd-conf',p).addEventListener('input',refresh);
+  refresh();
+  go.addEventListener('click',async()=>{
+    refresh();if(go.disabled)return;
+    const ref=rawDb.collection('periods').doc();
+    const doc={status:'running',cutoff:cut,carry:plan.carry,staffCarry:plan.staffCarry,pkgCarry:plan.pkgCarry,del:plan.del,summary:plan.summary,createdAt:Date.now(),by:String(authUser&&authUser.email||'')};
+    if(JSON.stringify(doc).length>800000){toast('البيانات كبيرة، اختار تاريخ أقدم وكرّر الإغلاق على مرحلتين');return;}
+    go.disabled=true;
+    try{await ref.set(doc);await applyPeriod(ref.id,doc);closeSheet();toast('تم إغلاق الفترة وبدأت فترة جديدة');}
+    catch(e){toast('الإغلاق وقف في النص. افتح الإعدادات واضغط "كمّل الإغلاق".');}
+  });
+}
+function periodsCard(){
+  const run=S.periods.filter(x=>x.status==='running'),done=S.periods.filter(x=>x.status==='done').sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
+  return '<section class="card form"><h3>فترة جديدة</h3><small>اقفل الفترة الحالية وابدأ من الأول برصيد كل عميل. بتنزّل نسخة احتياطية الأول.</small>'
+    +(run.length?'<p class="amt owe sm">فيه إغلاق ما اتمّش.</p><button class="btn primary" data-act="periodResume" data-id="'+esc(run[0].id)+'">كمّل الإغلاق</button>':'<button class="btn danger" data-act="periodNew">فترة جديدة</button>')
+    +(done.length?'<h3 style="margin-top:8px">الفترات السابقة</h3>'+done.map(x=>{const s=x.summary||{};return '<div class="led"><div><strong>'+esc(shortDate(s.from||x.cutoff))+' إلى '+esc(shortDate(x.cutoff))+'</strong><small>محصّل '+money(s.collected||0)+' · مصاريف '+money(s.expenses||0)+' · صافي '+money(s.net||0)+' · '+(s.done||0)+' حجز تم · '+(s.hours||0)+' ساعة</small></div></div>';}).join(''):'')
+    +'</section>';
+}
+function settingsExtra(){
+  const last=lastBackup();
+  return notiCard()+'<section class="card form"><h3>نسخة احتياطية</h3><small>'+(last?'آخر نسخة: '+esc(fmtStamp(last)):'لسه ما اتعملتش نسخة.')+'. الملف بيتنزّل على جهازك وتقدر تستورده من "نقل البيانات".</small>'
+    +'<button class="btn primary" data-act="backupNow">تنزيل نسخة احتياطية</button><button class="btn" data-act="exportCsv">تصدير الحسابات (Excel)</button></section>'
+    +'<section class="card form"><h3>سجل العمليات</h3><small>مين أضاف أو عدّل أو مسح إيه ومتى.</small><button class="btn" data-act="showAudit">عرض السجل</button></section>'
+    +periodsCard();
+}
+
 function twoStep(key,fn){
   if(S.armed!==key){S.armed=key;render(true);clearTimeout(armDel.t);armDel.t=setTimeout(()=>{S.armed=null;render(true);},4000);return;}
   S.armed=null;clearTimeout(armDel.t);render(true);fn();
@@ -1139,6 +1599,16 @@ document.addEventListener('click',e=>{
   else if(a==='copyLink'){copyText(d.link);}
   else if(a==='saveSettings'){saveSettings();}
   else if(a==='importData'){doImport();}
+  else if(a==='newBlock'){blockNewSheet();}
+  else if(a==='notiOn'){try{Notification.requestPermission().then(()=>render(true));}catch(e){}}
+  else if(a==='pkgSell'&&S.role==='admin'){pkgSellSheet(d.id);}
+  else if(a==='pkgDel'&&S.role==='admin'){if(S.armed!=='pk-'+d.id){S.armed='pk-'+d.id;render(true);}else{S.armed=null;db.doc('pkgs/'+d.id).delete().then(()=>toast('اتمسحت الباقة'),()=>toast('تعذر الحذف'));}}
+  else if(a==='rpMonth'){const q=(S.rpm||bizToday().slice(0,7)).split('-').map(Number);const n=new Date(q[0],q[1]-1+(+d.m),1,12);S.rpm=n.getFullYear()+'-'+pad(n.getMonth()+1);render(true);}
+  else if(a==='backupNow'&&S.role==='admin'){doBackup();}
+  else if(a==='exportCsv'&&S.role==='admin'){downloadFile('pitch-accounts-'+realToday()+'.csv',csvBalances(),'text/csv;charset=utf-8');}
+  else if(a==='showAudit'&&S.role==='admin'){auditSheet();}
+  else if(a==='periodNew'&&S.role==='admin'){periodSheet();}
+  else if(a==='periodResume'&&S.role==='admin'){resumePeriod(d.id);}
   else if(a==='del'){armDel(d.key,d.kind,d.id);}
   else if(a==='rmonth'){const q=(S.rmonth||bizToday().slice(0,7)).split('-').map(Number);const n=new Date(q[0],q[1]-1+(+d.m),1,12);S.rmonth=n.getFullYear()+'-'+pad(n.getMonth()+1);render(true);}
   else if(a==='revDay'){daySheet(d.d);}
@@ -1174,6 +1644,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet();if(e.ke
 
 /* ---------- data (Firebase) ---------- */
 const onErr=e=>{S.err=e&&e.code;render(true);};
+function subSoft(q,key){unsubs.push(q.onSnapshot(snap=>{S[key]=snap.docs.map(d=>Object.assign({id:d.id},d.data()));S.loaded[key]=true;render();if(S.mode==='owner')scheduleSync();},()=>{S[key]=[];S.loaded[key]=true;}));}
 function sub(q,key){unsubs.push(q.onSnapshot(snap=>{S[key]=snap.docs.map(d=>Object.assign({id:d.id},d.data()));S.loaded[key]=true;render();if(S.mode==='owner')scheduleSync();},onErr));}
 function subCfg(){unsubs.push(db.doc('settings/main').onSnapshot(s=>{S.cfg=normCfg(s.exists?s.data():{});S.loaded.cfg=true;render();},onErr));}
 
@@ -1182,7 +1653,7 @@ const authReady=new Promise(r=>{authResolve=r;});
 const cfgMissing=!FIREBASE_CONFIG.apiKey||/^PASTE/.test(FIREBASE_CONFIG.apiKey);
 if(typeof firebase!=='undefined'&&!cfgMissing){
   firebase.initializeApp(FIREBASE_CONFIG);
-  db=firebase.firestore();auth=firebase.auth();
+  rawDb=firebase.firestore();db=auditWrap(rawDb);auth=firebase.auth();
   auth.onAuthStateChanged(u=>{
     const first=authUser===undefined;authUser=u||null;
     if(first)authResolve();
@@ -1275,7 +1746,7 @@ const byId=(a,b)=>a.id<b.id?-1:a.id>b.id?1:0;
 function portalPayload(c){
   const bs=S.bookings.filter(b=>b.customerId===c.id).sort(byId).map(b=>clean({id:b.id,date:b.date,start:+b.start,duration:+b.duration,status:stOf(b),price:+b.price||0,listPrice:+b.listPrice||0,discount:+b.discount||0,note:b.note,charged:!!b.charged,cancelReason:b.cancelReason}));
   const ps=S.payments.filter(p=>p.customerId===c.id).sort(byId).map(p=>clean({id:p.id,date:p.date,amount:+p.amount||0,note:p.note,createdAt:+p.createdAt||0}));
-  return {code:c.code,name:c.name||'',openingBalance:r2(+c.openingBalance||0),bookings:bs,payments:ps};
+  const pk=pkgState(c.id);return {code:c.code,name:c.name||'',openingBalance:r2(+c.openingBalance||0),pkgLeft:pk.left,pkgExp:pk.left>0?pk.expires:'',bookings:bs,payments:ps};
 }
 let syncT=null,syncBusy=false,syncAgain=false;
 function scheduleSync(){
@@ -1285,7 +1756,7 @@ function scheduleSync(){
 }
 async function runSync(){
   if(syncBusy||S.mode!=='owner'||!S.canWrite||S.err)return;
-  const L=S.loaded;if(!(L.customers&&L.bookings&&L.payments&&L.portal&&L.busy))return;
+  const L=S.loaded;if(!(L.customers&&L.bookings&&L.payments&&L.portal&&L.busy&&L.pkgs))return;
   syncBusy=true;
   try{
     for(const c of S.customers){if(!c.code){const code=genCode();await db.doc('customers/'+c.id).update({code:code});c.code=code;}}
@@ -1293,13 +1764,13 @@ async function runSync(){
     S.customers.forEach(c=>{
       if(!c.code)return;
       const pl=portalPayload(c),h=fnv(JSON.stringify(pl));
-      if(S.portalH[c.code]!==h)ops.push(b=>b.set(db.doc('portal/'+c.code),Object.assign({h:h,upd:Date.now()},pl)));
+      if(S.portalH[c.code]!==h)ops.push(b=>b.set(rawDb.doc('portal/'+c.code),Object.assign({h:h,upd:Date.now()},pl)));
     });
     const from=addDays(bizToday(),-1),want={};
     S.bookings.forEach(b=>{if(isActive(b)&&b.date>=from)want[b.id]={date:b.date,start:+b.start,duration:+b.duration};});
-    Object.keys(want).forEach(id=>{const w=want[id],e=S.busyDocs[id];if(!e||e.date!==w.date||e.start!==w.start||e.duration!==w.duration)ops.push(b=>b.set(db.doc('busy/'+id),w));});
-    Object.keys(S.busyDocs).forEach(id=>{if(!want[id])ops.push(b=>b.delete(db.doc('busy/'+id)));});
-    for(let i=0;i<ops.length;i+=400){const b=db.batch();ops.slice(i,i+400).forEach(f=>f(b));await b.commit();}
+    Object.keys(want).forEach(id=>{const w=want[id],e=S.busyDocs[id];if(!e||e.date!==w.date||e.start!==w.start||e.duration!==w.duration)ops.push(b=>b.set(rawDb.doc('busy/'+id),w));});
+    Object.keys(S.busyDocs).forEach(id=>{if(!want[id])ops.push(b=>b.delete(rawDb.doc('busy/'+id)));});
+    for(let i=0;i<ops.length;i+=400){const b=rawDb.batch();ops.slice(i,i+400).forEach(f=>f(b));await b.commit();}
   }catch(e){S.syncErr=e&&e.code||'err';}
   syncBusy=false;
   if(syncAgain){syncAgain=false;scheduleSync();}
@@ -1310,13 +1781,13 @@ async function doImport(){
   const f=S.importFile;
   if(!f){toast('اختار ملف migration.json الأول');return;}
   let j;try{j=JSON.parse(await f.text());}catch(e){toast('الملف مش سليم');return;}
-  const cols=['customers','bookings','payments','expenses','staff','remittances','requests'],ops=[];
-  cols.forEach(c=>Object.keys(j[c]||{}).forEach(id=>{if(/^[A-Za-z0-9_-]{1,40}$/.test(id))ops.push([db.collection(c).doc(id),j[c][id]]);}));
-  if(j.settings&&j.settings.main)ops.push([db.doc('settings/main'),j.settings.main]);
+  const cols=['customers','bookings','payments','expenses','staff','remittances','requests','feedback','periods','pkgs','closes'],ops=[];
+  cols.forEach(c=>Object.keys(j[c]||{}).forEach(id=>{if(/^[A-Za-z0-9_-]{1,40}$/.test(id))ops.push([rawDb.collection(c).doc(id),j[c][id]]);}));
+  if(j.settings&&j.settings.main)ops.push([rawDb.doc('settings/main'),j.settings.main]);
   if(!ops.length){toast('مفيش بيانات في الملف');return;}
   try{
-    for(let i=0;i<ops.length;i+=400){const b=db.batch();ops.slice(i,i+400).forEach(o=>b.set(o[0],o[1]));await b.commit();}
-    S.importFile=null;toast('تم استيراد '+ops.length+' عنصر');
+    for(let i=0;i<ops.length;i+=400){const b=rawDb.batch();ops.slice(i,i+400).forEach(o=>b.set(o[0],o[1]));await b.commit();}
+    S.importFile=null;writeAudit('استيراد بيانات ('+ops.length+' عنصر)','import','','set');toast('تم استيراد '+ops.length+' عنصر');
   }catch(e){toast('تعذر الاستيراد');}
 }
 
@@ -1324,7 +1795,7 @@ let startRun=0;
 async function start(){
   const run=++startRun;
   unsubs.forEach(u=>{try{u();}catch(e){}});unsubs=[];subFor=null;clearTimeout(syncT);
-  S.loaded={};S.customers=[];S.bookings=[];S.payments=[];S.requests=[];S.expenses=[];S.staff=[];S.remits=[];S.feedback=[];S.fb=null;S.cust=null;S.err=null;S.slow=false;S.cid=null;S.portalH={};S.busyDocs={};
+  S.loaded={};S.customers=[];S.bookings=[];S.payments=[];S.requests=[];S.expenses=[];S.staff=[];S.remits=[];S.feedback=[];S.periods=[];S.pkgs=[];S.closes=[];NOTI.seen=null;S.fb=null;S.cust=null;S.err=null;S.slow=false;S.cid=null;S.portalH={};S.busyDocs={};
   closeSheet();
   const m=/^#c-([a-z0-9]+)$/i.exec(location.hash||'');
   const pb=location.hash==='#book';
@@ -1364,8 +1835,8 @@ async function start(){
     if(!S.canWrite)return;
     sub(db.collection('customers'),'customers');
     sub(db.collection('bookings'),'bookings');
-    sub(db.collection('payments'),'payments');
-    if(S.role==='admin'){sub(db.collection('feedback'),'feedback');sub(db.collection('requests'),'requests');sub(db.collection('expenses'),'expenses');sub(db.collection('remittances'),'remits');}
+    sub(db.collection('payments'),'payments');subSoft(db.collection('pkgs'),'pkgs');
+    if(S.role==='admin'){subSoft(db.collection('closes'),'closes');sub(db.collection('periods'),'periods');sub(db.collection('feedback'),'feedback');sub(db.collection('requests'),'requests');sub(db.collection('expenses'),'expenses');sub(db.collection('remittances'),'remits');}
     else{S.loaded.requests=true;S.loaded.expenses=true;S.loaded.remits=true;S.loaded.feedback=true;}
     sub(db.collection('staff'),'staff');
     unsubs.push(db.collection('portal').onSnapshot(snap=>{S.portalH={};snap.docs.forEach(d=>{S.portalH[d.id]=d.data().h;});S.loaded.portal=true;scheduleSync();},onErr));
