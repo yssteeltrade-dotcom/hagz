@@ -1547,6 +1547,44 @@ function periodSheet(){
     catch(e){toast('الإغلاق وقف في النص. افتح الإعدادات واضغط "كمّل الإغلاق".');}
   });
 }
+function wipeCard(){
+  return '<section class="card form"><h3>مسح كل الأرصدة</h3><small>بيصفّر كل الأرصدة والحجوزات والدفعات والمصاريف والعهد والباقات، والبرنامج يرجع جديد من الأول. مبيتراجعش عنه، فلازم نسخة احتياطية.</small><button class="btn danger" data-act="wipeNew">مسح كل الأرصدة</button></section>';
+}
+function wipePlan(delCust){
+  const del={bookings:S.bookings,payments:S.payments,expenses:S.expenses,remittances:S.remits,closes:S.closes,pkgs:S.pkgs,periods:S.periods,requests:S.requests,feedback:S.feedback};
+  if(delCust)del.customers=S.customers;
+  return del;
+}
+function wipeSheet(){
+  if(S.periods.some(x=>x.status==='running')){toast('فيه إغلاق فترة ما اتمّش، كمّله الأول');return;}
+  let bk=false;
+  const p=openSheet('مسح كل الأرصدة',
+    '<div class="form"><p class="amt owe sm">تحذير: ده بيمسح كل الحسابات وكل الحجوزات والدفعات والمصاريف والعهد والباقات والطلبات والشكاوي، ومفيش رجوع غير بالنسخة الاحتياطية.</p>'
+    +'<div class="card form"><h3>1) نسخة احتياطية (لازم)</h3><button class="btn" id="wp-bk">نزّل نسخة احتياطية</button><small id="wp-bkst">لسه ما نزّلتش النسخة.</small></div>'
+    +'<div class="card form"><h3>2) اختار</h3><label class="chk"><input type="checkbox" id="wp-cust"> امسح العملاء كمان (الأسماء والأرقام)</label><small>من غير العلامة: العملاء بيفضلوا بأسمائهم وأرقامهم ولينكاتهم وحسابهم صفر. حسابات الموظفين بتفضل وعهدتهم بتتصفّر.</small><div id="wp-sum"></div></div>'
+    +'<div class="card form"><h3>3) التأكيد</h3><div class="field"><label for="wp-conf">اكتب كلمة: مسح</label><input id="wp-conf" autocomplete="off"></div></div>'
+    +'<button class="btn danger" id="wp-go" disabled>مسح كل الأرصدة وبدء من الأول</button></div>');
+  const go=$('#wp-go',p);
+  const refresh=()=>{
+    const pl=wipePlan($('#wp-cust',p).checked),n=Object.keys(pl).reduce((t,k)=>t+pl[k].length,0);
+    $('#wp-sum',p).innerHTML='<div class="kv"><span class="muted">هيتمسح</span><strong>'+n+' عنصر ('+pl.bookings.length+' حجز · '+pl.payments.length+' دفعة · '+pl.expenses.length+' مصروف)</strong></div>';
+    go.disabled=!(bk&&$('#wp-conf',p).value.trim()==='مسح');
+  };
+  $('#wp-bk',p).addEventListener('click',()=>{doBackup();bk=true;$('#wp-bkst',p).textContent='تم تنزيل النسخة. احتفظ بيها في مكان آمن.';refresh();});
+  $('#wp-cust',p).addEventListener('change',refresh);$('#wp-conf',p).addEventListener('input',refresh);refresh();
+  go.addEventListener('click',async()=>{
+    refresh();if(go.disabled)return;go.disabled=true;
+    const delCust=$('#wp-cust',p).checked,pl=wipePlan(delCust),ops=[];
+    Object.keys(pl).forEach(col=>pl[col].forEach(x=>ops.push(b=>b.delete(rawDb.doc(col+'/'+x.id)))));
+    if(!delCust)S.customers.forEach(c=>{if(+c.openingBalance)ops.push(b=>b.set(rawDb.doc('customers/'+c.id),{openingBalance:0},{merge:true}));});
+    S.staff.forEach(s=>{if(+s.openingHeld)ops.push(b=>b.set(rawDb.doc('staff/'+s.id),{openingHeld:0},{merge:true}));});
+    try{
+      for(let i=0;i<ops.length;i+=450){const b=rawDb.batch();ops.slice(i,i+450).forEach(f=>f(b));await b.commit();}
+      writeAudit('مسح كل الأرصدة وبدء من الأول'+(delCust?' (مع العملاء)':''),'wipe','','delete');
+      closeSheet();toast('تم مسح كل الأرصدة، والبرنامج رجع جديد');
+    }catch(e){go.disabled=false;toast('المسح وقف في النص. اضغط تاني عشان يكمّل.');}
+  });
+}
 function periodsCard(){
   const run=S.periods.filter(x=>x.status==='running'),done=S.periods.filter(x=>x.status==='done').sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
   return '<section class="card form"><h3>فترة جديدة</h3><small>اقفل الفترة الحالية وابدأ من الأول برصيد كل عميل. بتنزّل نسخة احتياطية الأول.</small>'
@@ -1559,7 +1597,7 @@ function settingsExtra(){
   return notiCard()+'<section class="card form"><h3>نسخة احتياطية</h3><small>'+(last?'آخر نسخة: '+esc(fmtStamp(last)):'لسه ما اتعملتش نسخة.')+'. الملف بيتنزّل على جهازك وتقدر تستورده من "نقل البيانات".</small>'
     +'<button class="btn primary" data-act="backupNow">تنزيل نسخة احتياطية</button><button class="btn" data-act="exportCsv">تصدير الحسابات (Excel)</button></section>'
     +'<section class="card form"><h3>سجل العمليات</h3><small>مين أضاف أو عدّل أو مسح إيه ومتى.</small><button class="btn" data-act="showAudit">عرض السجل</button></section>'
-    +periodsCard();
+    +periodsCard()+wipeCard();
 }
 
 function twoStep(key,fn){
@@ -1609,6 +1647,7 @@ document.addEventListener('click',e=>{
   else if(a==='showAudit'&&S.role==='admin'){auditSheet();}
   else if(a==='periodNew'&&S.role==='admin'){periodSheet();}
   else if(a==='periodResume'&&S.role==='admin'){resumePeriod(d.id);}
+  else if(a==='wipeNew'&&S.role==='admin'){wipeSheet();}
   else if(a==='del'){armDel(d.key,d.kind,d.id);}
   else if(a==='rmonth'){const q=(S.rmonth||bizToday().slice(0,7)).split('-').map(Number);const n=new Date(q[0],q[1]-1+(+d.m),1,12);S.rmonth=n.getFullYear()+'-'+pad(n.getMonth()+1);render(true);}
   else if(a==='revDay'){daySheet(d.d);}
