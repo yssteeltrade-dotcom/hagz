@@ -16,6 +16,13 @@
 <style>
 :root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
 html,body{margin:0}body{font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}body.staff .adm{display:none!important}
+
+.tabs{display:flex;overflow-x:auto;gap:2px}.tabs button{flex:1 0 auto;padding-inline:10px;font-size:12px;white-space:nowrap}
+.tg{display:flex;flex-wrap:wrap;gap:6px 12px}
+.stp{display:flex;align-items:center;gap:8px}.stp b{min-width:24px;text-align:center}
+.bdg{display:inline-block;font-size:11px;padding:1px 8px;border-radius:10px;background:var(--owe-soft);color:var(--owe);margin-inline-start:4px;font-weight:600}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}.tbl th,.tbl td{padding:5px 3px;text-align:center;border-bottom:1px solid var(--line)}.tbl td:first-child,.tbl th:first-child{text-align:start}
+.ptabs{margin-bottom:8px}
 </style>
 <style>
 /* Layout: one narrow match-sheet column. The day is a pitch-line timeline: solid turf blocks for booked hours, dashed pitch-marking boxes for free gaps. */
@@ -215,9 +222,10 @@ function toast(msg){const t=$('#toast');$('#toast-t').textContent=msg;t.classLis
 
 /* ---------- state ---------- */
 const DEF={name:'ملعب الكرة',open:16,close:26,dayPrice:150,nightPrice:250,nightFrom:18,baseUrl:''};
-const S={cfg:Object.assign({},DEF),customers:[],bookings:[],payments:[],requests:[],feedback:[],periods:[],pkgs:[],closes:[],expenses:[],staff:[],remits:[],lastStaff:null,rmonth:null,pub:null,date:null,tab:'day',cid:null,filter:'all',
+const S={cfg:Object.assign({},DEF),customers:[],bookings:[],payments:[],requests:[],feedback:[],periods:[],pkgs:[],closes:[],items:[],sales:[],waitlist:[],changes:[],shifts:[],tournaments:[],expenses:[],staff:[],remits:[],lastStaff:null,rmonth:null,pub:null,date:null,tab:'day',cid:null,filter:'all',
   authed:false,portalH:{},busyDocs:{},canWrite:false,mode:'boot',code:null,cust:null,loaded:{},err:null,slow:false,armed:null};
 let db=null,rawDb=null,user=null,unsubs=[],subFor=null;
+const ACTS={},adm=f=>(d,el)=>{if(S.role==='admin')f(d,el);};
 const realToday=()=>ymd(new Date());
 function bizToday(){const n=new Date();if(S.cfg.close>24&&n.getHours()<S.cfg.close-24)n.setDate(n.getDate()-1);return ymd(n);}
 
@@ -226,6 +234,7 @@ function balances(){
   const m={};const g=id=>m[id]||(m[id]={due:0,paid:0,open:0,net:0});S.customers.concat(S.cust?[S.cust]:[]).forEach(c=>{g(c.id).open=r2(+c.openingBalance||0);});
   S.bookings.forEach(b=>{if(counted(b))g(b.customerId).due+=+b.price||0;});
   S.payments.forEach(p=>{g(p.customerId).paid+=+p.amount||0;});
+  S.sales.forEach(s=>{if(s.customerId)g(s.customerId).due+=+s.total||0;});
   Object.keys(m).forEach(k=>{const x=m[k];x.due=r2(x.due);x.paid=r2(x.paid);x.net=r2(x.paid-x.due+x.open);});
   return m;
 }
@@ -245,6 +254,7 @@ function ledger(cid){
     label:(stOf(b)==='cancelled'?'إلغاء محسوب · ':'حجز ')+fmtTime(b.start)+' · '+durLabel(b.duration),note:[(stOf(b)==='cancelled'?b.cancelReason:''),(+b.discount>0?'خصم '+money(b.discount):''),b.note].filter(Boolean).join(' · '),amount:+b.price||0,delta:-(+b.price||0)}));
   S.payments.filter(p=>p.customerId===cid).forEach(p=>rows.push({k:p.date+'T9999'+String(p.createdAt||0),kind:'p',id:p.id,date:p.date,
     label:'دفعة',note:p.note,amount:+p.amount||0,delta:+p.amount||0}));
+  S.sales.filter(s=>s.customerId===cid).forEach(s=>rows.push({k:s.date+'T5000'+String(s.createdAt||0),kind:'s',id:s.id,date:s.date,label:'كانتين · '+saleTxt(s),note:'',amount:+s.total||0,delta:-(+s.total||0)}));
   rows.sort((a,b)=>a.k<b.k?-1:a.k>b.k?1:0);
   let run=0;rows.forEach(r=>{run=r2(run+r.delta);r.run=run;});
   return rows.reverse();
@@ -252,9 +262,10 @@ function ledger(cid){
 
 /* ---------- pricing & ledger helpers ---------- */
 function normCfg(d){const c=Object.assign({},DEF,d);if(!c.baseUrl)c.baseUrl=location.href.split('#')[0];if(d.price!=null&&d.dayPrice==null){c.dayPrice=+d.price;c.nightPrice=+d.price;}return c;}
-function listPrice(start,dur){
+function listPrice(start,dur,date){
   const nf=S.cfg.nightFrom*60;let tot=0;
   for(let t=start;t<start+dur;t+=15){const len=Math.min(15,start+dur-t);tot+=(t>=nf?+S.cfg.nightPrice:+S.cfg.dayPrice)*len/60;}
+  const pc=pctFor(date);if(pc)tot=tot*(1+pc/100);
   return Math.round(tot);
 }
 function ledAmt(r){
@@ -269,7 +280,7 @@ function counted(b){const s=stOf(b);return s==='done'||(s==='cancelled'&&!!b.cha
 /* ---------- schedule ---------- */
 function segments(date){
   const o=S.cfg.open*60,c=S.cfg.close*60;
-  const bs=S.bookings.filter(b=>b.date===date&&isActive(b)).sort((a,b)=>a.start-b.start);
+  const bs=S.bookings.filter(b=>b.date===date&&isActive(b)&&pOf(b)===curP()).sort((a,b)=>a.start-b.start);
   const segs=[];let cur=o;
   bs.forEach(b=>{
     if(b.start>cur)segs.push({type:'free',start:cur,end:b.start});
@@ -309,19 +320,19 @@ function render(force){
 function ownerView(){
   S.date=S.date||bizToday();
   if(S.role==='staff'&&S.tab!=='day'&&S.tab!=='customers')S.tab='day';
-  const nw=S.requests.filter(r=>r.status==='awaiting').length+S.feedback.filter(x=>x.status==='new').length;
-  const tabs0=[['day','الحجوزات'],['req','الطلبات'+(nw?' ('+nw+')':'')],['rev','الإيرادات'],['reports','التقارير'],['customers','العملاء'],['settings','الإعدادات']];const tabs=S.role==='staff'?tabs0.filter(t=>t[0]==='day'||t[0]==='customers'):tabs0;
+  const nw=S.requests.filter(r=>r.status==='awaiting').length+S.feedback.filter(x=>x.status==='new').length+S.changes.filter(x=>x.status==='new').length+S.waitlist.filter(w=>w.status==='waiting'&&w.date>=bizToday()&&wlFree(w)).length;
+  const tabs0=[['day','الحجوزات'],['req','الطلبات'+(nw?' ('+nw+')':'')],['rev','الإيرادات'],['reports','التقارير'],['tour','البطولات'],['customers','العملاء'],['settings','الإعدادات']];const tabs=S.role==='staff'?tabs0.filter(t=>t[0]==='day'||t[0]==='customers'):tabs0;
   return '<header class="head"><h1>'+esc(S.cfg.name)+'</h1><span class="muted sm">جدول الحجز وحسابات العملاء</span>'+(S.role==='staff'?'<button class="btn ghost small" data-act="logout" style="margin-top:6px">تسجيل خروج</button>':'')+'</header>'
-    +backupBanner()+'<div class="tabs" role="tablist">'+tabs.map(t=>'<button role="tab" aria-selected="'+(S.tab===t[0])+'" data-act="tab" data-t="'+t[0]+'">'+t[1]+'</button>').join('')+'</div>'
-    +(S.tab==='day'?(S.dayOpen?dayView():calView()):S.tab==='req'?reqView():S.tab==='rev'?revView():S.tab==='reports'?reportsView():S.tab==='customers'?(S.cid?custDetail():custList()):settingsView());
+    +backupBanner()+myCard()+'<div class="tabs" role="tablist">'+tabs.map(t=>'<button role="tab" aria-selected="'+(S.tab===t[0])+'" data-act="tab" data-t="'+t[0]+'">'+t[1]+'</button>').join('')+'</div>'
+    +(S.tab==='day'?pitchTabs()+(S.dayOpen?dayView():calView()):S.tab==='req'?reqView():S.tab==='rev'?revView():S.tab==='reports'?reportsView():S.tab==='tour'?tourView():S.tab==='customers'?(S.cid?custDetail():custList()):settingsView());
 }
 
 function dayView(){
-  const date=S.date,segs=segments(date),bs=S.bookings.filter(b=>b.date===date&&isActive(b)),cx=S.bookings.filter(b=>b.date===date&&!isActive(b)).sort((a,z)=>a.start-z.start);
+  const date=S.date,segs=segments(date),bs=S.bookings.filter(b=>b.date===date&&isActive(b)&&pOf(b)===curP()),cx=S.bookings.filter(b=>b.date===date&&!isActive(b)&&pOf(b)===curP()).sort((a,z)=>a.start-z.start);
   const bal=balances(),cm=new Map(S.customers.map(c=>[c.id,c]));
   const booked=bs.reduce((a,b)=>a+b.duration,0);
   const free=segs.filter(s=>s.type==='free').reduce((a,s)=>a+s.end-s.start,0);
-  const income=S.bookings.filter(b=>b.date===date&&counted(b)).reduce((a,b)=>a+(+b.price||0),0);const pend=bs.filter(b=>stOf(b)==='booked').length;
+  const income=S.bookings.filter(b=>b.date===date&&counted(b)&&pOf(b)===curP()).reduce((a,b)=>a+(+b.price||0),0);const pend=bs.filter(b=>stOf(b)==='booked').length;
   const pendHtml=pend?'<p class="muted sm">'+pend+(pend===1?' حجز':' حجوزات')+' لسه بانتظار التسجيل. اضغط على الحجز بعد اللعب وسجّل "تم" أو "إلغاء".</p>':'';
   const cxHtml=cx.length?'<section class="card"><h3>حجوزات ملغية</h3><div class="list" style="margin-top:8px">'+cx.map(b=>{const c=cm.get(b.customerId);return '<button class="row" data-act="openBooking" data-id="'+esc(b.id)+'"><span><strong>'+esc(c?c.name:'عميل محذوف')+'</strong><small>'+fmtTime(b.start)+' · '+durLabel(b.duration)+' · '+esc(b.cancelReason||'')+'</small></span>'+(b.charged?'<span class="pill owe">محسوب '+money(b.price)+'</span>':'<span class="pill even">بدون حساب</span>')+'</button>';}).join('')+'</div></section>':'';
   const isToday=date===bizToday();
@@ -349,7 +360,7 @@ function dayView(){
     +'<div style="display:flex;gap:6px"><button class="btn adm" data-act="newBlock">حجب وقت</button><button class="btn primary" data-act="newBooking">حجز جديد</button></div></div>'
     +'<div class="summary"><div><small>محجوز</small><b>'+(booked?durLabel(booked):'لا يوجد')+'</b></div><div><small>متاح</small><b>'+(free?durLabel(free):'لا يوجد')+'</b></div><div><small>إيراد اليوم</small><b>'+money(income)+'</b></div></div>'
     +'<div><div class="strip" aria-hidden="true">'+blocks+'</div><div class="ticks" aria-hidden="true">'+ticks+'</div></div>'
-    +pendHtml+remindersHtml(date,bs,cm)+'<div class="slots">'+rows+'</div>'+cxHtml
+    +pendHtml+shiftDayHtml(date)+waitDayHtml(date)+remindersHtml(date,bs,cm)+'<div class="slots">'+rows+'</div>'+cxHtml
     +(bs.length?'':'<p class="muted sm">مفيش حجوزات في اليوم ده لسه. اضغط "احجز" على أي ميعاد متاح.</p>');
 }
 
@@ -357,7 +368,7 @@ function calView(){
   S.month=S.month||bizToday().slice(0,7);
   const ym=S.month.split('-').map(Number),y=ym[0],m=ym[1];
   const first=new Date(y,m-1,1,12),days=new Date(y,m,0).getDate(),off=(first.getDay()+1)%7;
-  const per={};S.bookings.filter(isActive).forEach(b=>{const x=per[b.date]||(per[b.date]={n:0,min:0});if(stOf(b)==='blocked')x.blk=1;else x.n++;x.min+=b.duration;});
+  const per={};S.bookings.filter(b=>isActive(b)&&pOf(b)===curP()).forEach(b=>{const x=per[b.date]||(per[b.date]={n:0,min:0});if(stOf(b)==='blocked')x.blk=1;else x.n++;x.min+=b.duration;});
   const today=bizToday(),wd=['سبت','أحد','اثنين','ثلاث','أربع','خميس','جمعة'];
   let cells=wd.map(n=>'<div class="wd">'+n+'</div>').join('');
   for(let i=0;i<off;i++)cells+='<div class="pad"></div>';
@@ -381,13 +392,13 @@ function custList(){
   const fl=[['all','الكل ('+rows.length+')'],['owe','عليهم فلوس ('+owe.length+')'],['credit','لهم فلوس ('+cred.length+')']];
   return '<div class="two-stat"><div><small>إجمالي اللي عليهم</small><b class="amt owe">'+money(sumOwe)+'</b></div><div><small>إجمالي اللي لهم</small><b class="amt credit">'+money(sumCred)+'</b></div></div>'
     +'<div class="dayline"><div class="chips">'+fl.map(f=>'<button class="chip" aria-pressed="'+(S.filter===f[0])+'" data-act="filter" data-f="'+f[0]+'">'+f[1]+'</button>').join('')+'</div>'
-    +'<button class="btn primary small" data-act="addCustomer">عميل جديد</button></div>'
+    +'<span>'+(S.items.length?'<button class="btn small" data-act="saleNew" data-id="__walk">بيع كانتين نقدي</button> ':'')+'<button class="btn primary small" data-act="addCustomer">عميل جديد</button></span></div>'
     +(shown.length?'<div class="list">'+shown.map(custRow).join('')+'</div>'
       :'<div class="empty">'+(rows.length?'مفيش عملاء في الفلتر ده.':'لسه مفيش عملاء. أول حجز تسجله هيضيف العميل تلقائياً، أو اضغط "عميل جديد".')+'</div>');
 }
 
 function custRow(r){
-  const btn='<button class="row" data-act="openCustomer" data-id="'+esc(r.c.id)+'"><span><strong>'+esc(r.c.name)+'</strong>'+(r.c.phone?'<small>'+esc(r.c.phone)+'</small>':'')+'</span>'+pill(r.b.net,false)+'</button>';
+  const btn='<button class="row" data-act="openCustomer" data-id="'+esc(r.c.id)+'"><span><strong>'+esc(r.c.name)+'</strong>'+riskBadge(custRisk(r.c.id,r.b))+(r.c.phone?'<small>'+esc(r.c.phone)+'</small>':'')+'</span>'+pill(r.b.net,false)+'</button>';
   if(S.filter!=='owe'||r.b.net>=0||!waNum(r.c.phone))return btn;
   const link=custLink(r.c);
   const msg='أهلاً '+r.c.name+'، حسابك في '+S.cfg.name+' عليه '+money(-r.b.net)+(link?'. تقدر تشوف كشف حسابك من هنا: '+link:'')+'. لو سددت قبل كده تجاهل الرسالة وشكراً.';
@@ -464,11 +475,11 @@ function custDetail(){
   const msg='أهلاً '+c.name+'، ده رابط حسابك في '+S.cfg.name+': '+link;
   const wa='https://wa.me/'+waNum(c.phone)+'?text='+encodeURIComponent(msg);
   return '<div class="dayline"><button class="btn ghost small" data-act="back">كل العملاء</button><button class="btn ghost small adm" data-act="editCustomer" data-id="'+esc(c.id)+'">تعديل البيانات</button></div>'
-    +'<section class="card"><h2>'+esc(c.name)+'</h2>'+(c.phone?'<small>'+esc(c.phone)+'</small>':'')
+    +'<section class="card"><h2>'+esc(c.name)+riskBadge(custRisk(c.id,b))+'</h2>'+(c.phone?'<small>'+esc(c.phone)+'</small>':'')
     +'<div class="bal '+cls+'" style="margin-top:8px">'+(b.net<0?'عليه '+money(-b.net):b.net>0?'له '+money(b.net):'حسابه مظبوط')+'</div>'
     +'<small>إجمالي الحجوزات '+money(b.due)+' · إجمالي المدفوع '+money(b.paid)+(b.open?' · رصيد سابق '+(b.open>0?'له ':'عليه ')+money(Math.abs(b.open)):'')+'</small>'
-    +'<div style="margin-top:12px"><button class="btn primary" data-act="pay" data-id="'+esc(c.id)+'">تسجيل دفعة</button></div></section>'
-    +pkgCard(c)
+    +'<div style="margin-top:12px"><button class="btn primary" data-act="pay" data-id="'+esc(c.id)+'">تسجيل دفعة</button>'+(S.items.length?' <button class="btn" data-act="saleNew" data-id="'+esc(c.id)+'">بيع كانتين</button>':'')+'</div></section>'
+    +pkgCard(c)+loyaltyCard(c)
     +'<section class="card form"><h3>رابط حساب العميل (للعرض فقط)</h3>'
     +(link?'<div class="linkrow"><input id="linkbox" readonly value="'+esc(link)+'" aria-label="رابط الحساب"><button class="btn small" data-act="copyLink" data-link="'+esc(link)+'">نسخ</button><a class="btn small" target="_blank" rel="noopener" href="'+esc(wa)+'">إرسال واتساب</a></div><small>العميل يشوف حسابه بس، ومش بيقدر يعدّل أي حاجة.</small>'
       :'<p class="muted sm">الصق رابط البرنامج في تبويب "الإعدادات" عشان يظهر رابط الحساب هنا.</p>')+'</section>'
@@ -496,7 +507,7 @@ function settingsView(){
     +'<button class="btn primary" data-act="saveSettings">حفظ الإعدادات</button></section>'
     +'<section class="card form"><h3>نقل البيانات من النسخة القديمة</h3><small>اختار ملف migration.json المرفق، وبعدها اضغط استيراد. العملاء والحجوزات والدفعات بترجع بنفس روابطها.</small>'
     +'<input id="im-file" type="file" accept=".json,application/json"><button class="btn" data-act="importData">استيراد البيانات</button></section>'
-    +settingsExtra()
+    +settingsMore()+settingsExtra()
     +'<section class="card form"><h3>الحساب</h3><small>داخل بـ '+esc(authUser&&authUser.email||'')+'</small><button class="btn ghost" data-act="logout">تسجيل خروج</button></section>';
 }
 
@@ -509,8 +520,9 @@ function customerView(){
   return '<header class="head"><span class="muted sm">'+esc(S.cfg.name)+'</span><h1>'+esc(c.name)+'</h1></header>'
     +'<section class="card"><small>حسابك الحالي</small><div class="bal '+cls+'">'+(b.net<0?'عليك '+money(-b.net):b.net>0?'لك عندنا '+money(b.net):'حسابك مظبوط')+'</div>'
     +(c.pkgLeft>0?'<div class="kv" style="margin-top:8px"><span class="muted">باقة الساعات المتبقية</span><strong>'+hoursTxt(c.pkgLeft)+(c.pkgExp?' · لحد '+esc(shortDate(c.pkgExp)):'')+'</strong></div>':'')
+    +(c.loyEv?'<div class="kv" style="margin-top:8px"><span class="muted">ساعات مجانية (ولاء)</span><strong>'+hoursTxt(c.loyFree)+'</strong></div><small>فاضل '+hoursTxt(c.loyNext)+' وتكسب ساعة مجانية.</small>':'')
     +'<small>إجمالي الحجوزات '+money(b.due)+' · إجمالي ما دفعته '+money(b.paid)+(b.open?' · رصيد سابق '+(b.open>0?'لك ':'عليك ')+money(Math.abs(b.open)):'')+'</small></section>'
-    +(up.length?'<section class="card"><h3>حجوزاتك الجاية</h3>'+up.map(x=>'<div class="led"><div><strong>'+dayLabel(x.date)+'</strong><small>'+fmtTime(x.start)+' إلى '+fmtTime(x.start+x.duration)+' · '+durLabel(x.duration)+'</small></div><div class="amt muted">بانتظار اللعب</div></div>').join('')+'</section>':'')
+    +(up.length?'<section class="card"><h3>حجوزاتك الجاية</h3>'+up.map(x=>'<div class="led"><div><strong>'+dayLabel(x.date)+'</strong><small>'+fmtTime(x.start)+' إلى '+fmtTime(x.start+x.duration)+' · '+durLabel(x.duration)+'</small></div><div class="amt muted">بانتظار اللعب</div><div class="foot"><span></span>'+chgBtn(x)+'</div></div>').join('')+'</section>':'')
     +'<section class="card"><h3>كشف الحساب</h3>'+(rows.length?rows.map(r=>'<div class="led"><div><strong>'+esc(r.label)+'</strong><small>'+ledSub(r)+'</small></div>'
       +'<div class="amt '+ledAmt(r)[0]+'">'+ledAmt(r)[1]+'</div>'
       +'<div class="foot"><span class="muted sm">الرصيد بعدها: '+(r.run<0?'عليك '+money(-r.run):r.run>0?'لك '+money(r.run):'صفر')+'</span></div></div>').join(''):'<p class="muted sm" style="margin-top:6px">لسه مفيش حركات على حسابك.</p>')+'</section>'
@@ -523,8 +535,370 @@ function pubWindows(date){
   const lo=date===bizToday()?Math.ceil((nowMin()+30)/15)*15:0;
   return segments(date).filter(s=>s.type==='free').map(s=>({start:Math.max(s.start,lo),end:s.end})).filter(w=>w.end-w.start>=30);
 }
+function waitCard(){
+  const P=S.pub,w=P.wl||(P.wl={open:false});
+  if(w.sent)return '<section class="card"><h3>تم تسجيلك في قايمة الانتظار</h3><p class="muted sm">لو الميعاد اتفضى هيوصلك رسالة على واتساب.</p><button class="btn" data-act="wlAgain">تسجيل ميعاد تاني</button></section>';
+  if(!w.open)return '<section class="card"><h3>مش لاقي ميعاد مناسب؟</h3><p class="muted sm">سجّل في قايمة الانتظار وهنبلّغك لو الميعاد اتفضى.</p><button class="btn" data-act="wlOpen">سجّلني في قايمة الانتظار</button></section>';
+  const o=S.cfg.open*60,c=S.cfg.close*60,opts=[];for(let t=o;t+30<=c;t+=30)opts.push(t);
+  return '<section class="card form"><h3>قايمة الانتظار · '+dayLabel(P.date)+'</h3>'
+    +'<div class="field"><label for="wl-start">أنا عايز ميعاد الساعة</label><select id="wl-start">'+opts.map(t=>'<option value="'+t+'">'+fmtTime(t)+'</option>').join('')+'</select></div>'
+    +'<div class="field"><label for="wl-dur">المدة</label><select id="wl-dur">'+[30,60,90,120,180].map(d=>'<option value="'+d+'"'+(d===60?' selected':'')+'>'+durLabel(d)+'</option>').join('')+'</select></div>'
+    +'<div class="two"><div class="field"><label for="wl-name">اسمك</label><input id="wl-name" autocomplete="name" value="'+esc(P.name||'')+'"></div><div class="field"><label for="wl-phone">رقم موبايلك</label><input id="wl-phone" type="tel" inputmode="tel" value="'+esc(P.phone||'')+'"></div></div>'
+    +'<button class="btn primary" data-act="wlSend">تسجيل في قايمة الانتظار</button></section>';
+}
+async function wlSend(){
+  const P=S.pub,w=P.wl||(P.wl={});if(w.busy)return;
+  const name=$('#wl-name').value.replace(/\s+/g,' ').trim().slice(0,60),phone=$('#wl-phone').value.replace(/[^\d+]/g,'').slice(0,20);
+  if(name.length<2||phone.replace(/\D/g,'').length<10){toast('اكتب اسمك ورقم موبايلك');return;}
+  const r={date:P.date,start:+$('#wl-start').value,duration:+$('#wl-dur').value,name:name,phone:phone,status:'waiting',createdAt:Date.now()};
+  if(pitchList().length>1)r.pitch=P.pitch;
+  w.busy=true;
+  try{await db.collection('waitlist').add(r);w.sent=true;w.busy=false;render(true);}catch(e){w.busy=false;toast('تعذر التسجيل، حاول تاني');}
+}
+function wlFree(w){return !S.bookings.some(x=>x.date===w.date&&isActive(x)&&pOf(x)===(w.pitch||'p1')&&x.start<w.start+w.duration&&x.start+x.duration>w.start);}
+function wlLink(w){
+  const msg='أهلاً '+w.name+'، الميعاد اللي كنت مسجّله في قايمة الانتظار '+dayLabel(w.date)+' الساعة '+fmtTime(w.start)+' في '+S.cfg.name+' اتفضى. لو لسه عايزه ابعتلنا دلوقتي قبل ما حد يحجزه.';
+  return 'https://wa.me/'+waNum(w.phone)+'?text='+encodeURIComponent(msg);
+}
+function wlList(date){
+  return S.waitlist.filter(w=>w.status==='waiting'&&(date?w.date===date:w.date>=bizToday())).sort((a,z)=>(a.date+String(a.start).padStart(4,'0'))<(z.date+String(z.start).padStart(4,'0'))?-1:1);
+}
+function wlRow(w,withDate){
+  const fr=wlFree(w);
+  return '<div class="led"><div><strong>'+esc(w.name)+'</strong><small>'+(withDate?shortDate(w.date)+' · ':'')+fmtTime(w.start)+' · '+durLabel(w.duration)+(pitchList().length>1&&w.pitch?' · '+esc(pitchName(w.pitch)):'')+' · <span dir="ltr">'+esc(w.phone)+'</span></small></div>'
+    +'<span class="pill '+(fr?'credit':'owe')+'">'+(fr?'الوقت فاضي':'لسه محجوز')+'</span>'
+    +'<div class="foot">'+(fr&&waNum(w.phone)?'<a class="btn small" target="_blank" rel="noopener" href="'+esc(wlLink(w))+'">بلّغه واتساب</a>':'<span></span>')
+    +'<span><button class="btn small ghost" data-act="wlDone" data-id="'+esc(w.id)+'">تم</button> <button class="btn small ghost" data-act="wlDel" data-id="'+esc(w.id)+'">مسح</button></span></div></div>';
+}
+function waitDayHtml(date){
+  const l=wlList(date);if(!l.length)return '';
+  return '<details class="card adm"><summary>قايمة الانتظار لليوم ('+l.length+')</summary><div style="margin-top:8px">'+l.map(w=>wlRow(w,false)).join('')+'</div></details>';
+}
+function waitlistSection(){
+  const l=wlList();if(!l.length)return '';
+  return '<div class="dayline"><h2>قايمة الانتظار ('+l.length+')</h2></div><section class="card">'+l.map(w=>wlRow(w,true)).join('')+'</section>';
+}
+ACTS.wlDone=adm(function(d){db.doc('waitlist/'+d.id).update({status:'done'}).catch(()=>toast('تعذر التعديل'));});
+ACTS.wlDel=adm(function(d){db.doc('waitlist/'+d.id).delete().catch(()=>toast('تعذر الحذف'));});
+const saleTxt=s=>(s.items||[]).map(i=>i.n+(i.q>1?' ×'+i.q:'')).join('، ');
+function itemsCard(){
+  const l=S.items.slice().sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ar'));
+  return '<section class="card form"><div class="dayline"><h3>الكانتين (الأصناف)</h3><button class="btn small" data-act="itemEdit" data-id="">صنف جديد</button></div>'
+    +(l.length?'<div class="list">'+l.map(i=>'<button class="row" data-act="itemEdit" data-id="'+esc(i.id)+'"><span><strong>'+esc(i.name)+'</strong><small>'+(i.stock==null?'من غير مخزون':'المخزون '+i.stock)+'</small></span><span class="pill even">'+money(i.price)+'</span></button>').join('')+'</div>'
+      :'<p class="muted sm">ضيف أصناف الكانتين (مياه، عصير...) وبعدها تبيعها من صفحة العميل.</p>')+'</section>';
+}
+function itemSheet(id){
+  const it=id?S.items.find(x=>x.id===id):null;if(id&&!it)return;
+  const p=openSheet(it?'تعديل صنف':'صنف جديد',
+    '<div class="form"><div class="field"><label for="it-name">الاسم</label><input id="it-name" autocomplete="off" value="'+esc(it?it.name:'')+'"></div>'
+    +'<div class="two"><div class="field"><label for="it-price">السعر (ج)</label><input id="it-price" type="number" inputmode="decimal" min="0" step="any" value="'+esc(it?it.price:'')+'"></div>'
+    +'<div class="field"><label for="it-stock">المخزون</label><input id="it-stock" type="number" inputmode="numeric" min="0" value="'+esc(it&&it.stock!=null?it.stock:'')+'"><small>سيبه فاضي لو مش عايز تتابع المخزون.</small></div></div>'
+    +'<button class="btn primary" id="it-save">حفظ</button>'+(it?'<button class="btn danger" id="it-del">حذف الصنف</button>':'')+'</div>');
+  $('#it-save',p).addEventListener('click',async()=>{
+    const name=$('#it-name',p).value.trim().slice(0,40),price=parseFloat($('#it-price',p).value),sv=$('#it-stock',p).value.trim();
+    if(!name||!(price>=0)){toast('اكتب الاسم والسعر');return;}
+    const data={name:name,price:price,stock:sv===''?null:Math.max(0,parseInt(sv)||0)};
+    try{if(it){const o=Object.assign({},it,data);delete o.id;await db.doc('items/'+id).set(o);}else await db.collection('items').doc().set(Object.assign(data,{createdAt:Date.now()}));closeSheet();toast('تم الحفظ');}catch(e){toast('تعذر الحفظ');}
+  });
+  const del=$('#it-del',p);if(del){let a=false;del.addEventListener('click',async()=>{if(!a){a=true;del.textContent='اضغط تاني للحذف';return;}try{await db.doc('items/'+id).delete();closeSheet();toast('اتمسح الصنف');}catch(e){toast('تعذر الحذف');}});}
+}
+ACTS.itemEdit=adm(function(d){itemSheet(d.id||null);});
+ACTS.saleNew=function(d){saleSheet(d.id);};
+function saleSheet(cid){
+  const walk=cid==='__walk',c=walk?null:S.customers.find(x=>x.id===cid);if(!walk&&!c)return;
+  const its=S.items.slice().sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ar')),q={};
+  const row=i=>{const out=i.stock!=null&&+i.stock<=0;return '<div class="kv"><span><strong>'+esc(i.name)+'</strong><small>'+money(i.price)+(i.stock!=null?' · المخزون '+i.stock:'')+'</small></span>'
+    +'<span class="stp"><button type="button" class="btn small ghost" data-q="-1" data-i="'+esc(i.id)+'"'+(out?' disabled':'')+'>−</button><b id="q-'+esc(i.id)+'">0</b><button type="button" class="btn small" data-q="1" data-i="'+esc(i.id)+'"'+(out?' disabled':'')+'>+</button></span></div>';};
+  const p=openSheet('بيع كانتين'+(c?' · '+c.name:' نقدي'),
+    '<div class="form">'+its.map(row).join('')
+    +'<div class="kv"><span class="muted">الإجمالي</span><strong id="sl-total">'+money(0)+'</strong></div>'
+    +'<div class="field"><label for="sl-paid">'+(walk?'المبلغ المدفوع (ج)':'مدفوع دلوقتي (ج)')+'</label><input id="sl-paid" type="number" inputmode="decimal" min="0" step="any" placeholder="0"></div>'
+    +'<div class="chips"><button type="button" class="chip" id="sl-all">دفع الكل</button></div>'
+    +'<p class="muted sm">'+(walk?'البيع النقدي بيتسجل في حساب "كانتين (نقدي)".':'اللي مش مدفوع بيتضاف على حساب العميل.')+(S.role==='staff'?' المبلغ المدفوع بيتسجل في عهدتك.':'')+'</p>'
+    +'<button class="btn primary" id="sl-save">تسجيل البيع</button></div>');
+  const total=()=>r2(its.reduce((t,i)=>t+(q[i.id]||0)*(+i.price||0),0));
+  const paint=()=>{its.forEach(i=>{const e=$('#q-'+i.id,p);if(e)e.textContent=String(q[i.id]||0);});$('#sl-total',p).textContent=money(total());};
+  p.addEventListener('click',e=>{
+    const b=e.target.closest('[data-q]');if(!b)return;
+    const i=its.find(x=>x.id===b.dataset.i);if(!i)return;
+    let n=(q[i.id]||0)+(+b.dataset.q);if(n<0)n=0;if(i.stock!=null&&n>+i.stock){n=+i.stock;toast('المخزون '+i.stock+' بس');}
+    q[i.id]=n;paint();
+  });
+  $('#sl-all',p).addEventListener('click',()=>{$('#sl-paid',p).value=String(total());});
+  $('#sl-save',p).addEventListener('click',async()=>{
+    const lines=its.filter(i=>q[i.id]>0).map(i=>({id:i.id,n:i.name,p:+i.price||0,q:q[i.id]})),tot=total();
+    if(!lines.length){toast('اختار صنف');return;}
+    let paid=parseFloat($('#sl-paid',p).value);if(!(paid>=0))paid=walk?tot:0;
+    if(walk&&paid<tot){toast('البيع النقدي لازم يتدفع كله');return;}
+    const btn=$('#sl-save',p);btn.disabled=true;
+    try{
+      let cu=c;
+      if(walk){
+        cu=S.customers.find(x=>x.walkin);
+        if(!cu){const cr=db.collection('customers').doc();const nd={name:'كانتين (نقدي)',phone:'',code:genCode(),walkin:true,openingBalance:0,createdAt:Date.now()};await cr.set(nd);cu=Object.assign({id:cr.id},nd);}
+      }
+      const sr=db.collection('sales').doc();
+      await sr.set({customerId:cu.id,date:realToday(),items:lines,total:tot,createdAt:Date.now()});
+      if(paid>0)await db.collection('payments').doc().set({customerId:cu.id,saleId:sr.id,collectedBy:csel(),amount:paid,date:realToday(),note:'كانتين',createdAt:Date.now()});
+      for(const l of lines){const it=S.items.find(x=>x.id===l.id);if(it&&it.stock!=null)await db.doc('items/'+l.id).update({stock:Math.max(0,+it.stock-l.q)});}
+      closeSheet();toast('تم تسجيل البيع '+money(tot));
+    }catch(e){btn.disabled=false;toast('تعذر الحفظ، حاول تاني');}
+  });
+}
+function pubPrice(P){const p0=listPrice(P.start,P.dur,P.date),c=P.code?codeInfo(P.code):null,price=applyCode(p0,c);return {p0:p0,price:price,dep:Math.ceil(price/2),c:c};}
+function custRisk(cid,b){
+  const td=bizToday(),since=addDays(td,-120),bs=S.bookings.filter(x=>x.customerId===cid&&x.date>=since);
+  const res=bs.filter(x=>stOf(x)==='done'||stOf(x)==='cancelled'),canc=res.filter(x=>stOf(x)==='cancelled').length;
+  const cancel=res.length>=4&&canc>=3&&canc/res.length>=0.3;
+  const old=addDays(td,-14),late=!!(b&&b.net<0&&S.bookings.some(x=>x.customerId===cid&&stOf(x)==='done'&&x.date<=old));
+  const parts=[];if(cancel)parts.push('بيلغي كتير ('+canc+' من '+res.length+')');if(late)parts.push('متأخر في السداد');
+  return {cancel:cancel,late:late,any:cancel||late,txt:parts.join(' و')};
+}
+function riskBadge(r){return (r.cancel?'<span class="bdg">بيلغي كتير</span>':'')+(r.late?'<span class="bdg">متأخر في السداد</span>':'');}
+function reqDep(r){
+  const price0=listPrice(r.start,r.duration,r.date),c=r.code?codeInfo(r.code):null,price=applyCode(price0,c);
+  const ph=String(r.phone||'').replace(/\D/g,'').slice(-10),cu=ph.length>=10?S.customers.find(x=>String(x.phone||'').replace(/\D/g,'').slice(-10)===ph):null;
+  const rk=cu?custRisk(cu.id,balOf(balances(),cu.id)):null,risky=!!(rk&&rk.any);
+  return {price0:price0,price:price,c:c,cu:cu,rk:rk,risky:risky,dep:Math.ceil(price*(risky?(S.cfg.riskDepositPct||100):50)/100)};
+}
+function reqExtra(r,rd){
+  let h='';
+  if(rd.c)h+='<div class="kv"><span class="muted">كود الخصم</span><strong>'+esc(r.code)+' · '+esc(codeTxt(rd.c))+'</strong></div>';
+  else if(r.code)h+='<p class="muted sm">كود الخصم "'+esc(r.code)+'" مش صالح دلوقتي.</p>';
+  if(rd.risky){
+    const msg='أهلاً '+r.name+'، علشان تأكيد حجزك '+dayLabel(r.date)+' الساعة '+fmtTime(r.start)+' محتاجين عربون '+money(rd.dep)+'. بعد التحويل ابعتلنا لقطة التحويل.';
+    h+='<p class="amt owe sm">تنبيه: العميل ده '+esc(rd.rk.txt)+'. العربون المطلوب منه '+(S.cfg.riskDepositPct||100)+'٪ ('+money(rd.dep)+').</p>'+(waNum(r.phone)?'<a class="btn small" target="_blank" rel="noopener" href="https://wa.me/'+waNum(r.phone)+'?text='+encodeURIComponent(msg)+'">اطلب العربون على واتساب</a>':'');
+  }
+  return h;
+}
+function loyaltyState(cid){
+  const ev=+S.cfg.loyaltyEvery||0;if(!ev)return {on:false,freeMin:0,playedMin:0,toNext:0,ev:0};
+  const c=S.customers.find(x=>x.id===cid)||{};
+  let p=+c.lpBase||0,u=+c.luBase||0;
+  S.bookings.forEach(b=>{if(b.customerId===cid&&stOf(b)==='done'){const lm=+b.loyaltyMin||0;p+=Math.max(0,(+b.duration||0)-lm);u+=lm;}});
+  const per=ev*60;
+  return {on:true,freeMin:Math.max(0,Math.floor(p/per)*60-u),playedMin:p,toNext:per-(p%per),ev:ev};
+}
+function loyaltyCard(c){
+  const ls=loyaltyState(c.id);if(!ls.on)return '';
+  return '<section class="card"><h3>ولاء العميل</h3><div class="kv"><span class="muted">ساعات اللعب</span><strong>'+hoursTxt(ls.playedMin)+'</strong></div>'
+    +'<div class="kv"><span class="muted">ساعات مجانية متاحة</span><strong>'+hoursTxt(ls.freeMin)+'</strong></div>'
+    +'<small>فاضل '+hoursTxt(ls.toNext)+' ويكسب ساعة مجانية (كل '+ls.ev+' ساعة لعب).</small></section>';
+}
+function chgInfo(b){
+  const hrs=S.cfg.cancelHours==null?6:+S.cfg.cancelHours;if(!(hrs>0))return {ok:false,hrs:0};
+  const q=String(b.date).split('-').map(Number),ts=new Date(q[0],q[1]-1,q[2]).getTime()+(+b.start)*60000;
+  return {ok:(ts-Date.now())/3600000>=hrs,hrs:hrs};
+}
+function chgSent(){try{return JSON.parse(localStorage.getItem('pitch_chg')||'{}');}catch(e){return {};}}
+function chgBtn(x){
+  if(S.sentChg&&S.sentChg[x.id]||chgSent()[x.id])return '<span class="muted sm">طلبك اتبعت</span>';
+  const i=chgInfo(x);
+  return i.ok?'<button class="btn small ghost" data-act="chgOpen" data-id="'+esc(x.id)+'">إلغاء / تغيير</button>':(i.hrs?'<span class="muted sm">الإلغاء قبل الحجز بـ '+i.hrs+' ساعة، كلّمنا مباشرة</span>':'');
+}
+function custAct(a,d){
+  if(a!=='chgOpen')return;
+  const b=S.bookings.find(x=>x.id===d.id);if(!b)return;
+  const p=openSheet('إلغاء أو تغيير الحجز',
+    '<div class="form"><div class="kv"><strong>'+dayLabel(b.date)+'</strong><span>'+fmtTime(b.start)+' · '+durLabel(b.duration)+'</span></div>'
+    +'<div class="field"><label for="cg-type">عايز</label><select id="cg-type"><option value="cancel">إلغاء الحجز</option><option value="change">تغيير الميعاد</option></select></div>'
+    +'<div class="field"><label for="cg-note">ملاحظة (لو تغيير: اكتب الميعاد اللي تفضله)</label><input id="cg-note" maxlength="200" autocomplete="off"></div>'
+    +'<small>طلبك بيوصل لصاحب الملعب وهو اللي بيأكده.</small><button class="btn primary" id="cg-send">إرسال الطلب</button></div>');
+  $('#cg-send',p).addEventListener('click',async()=>{
+    const btn=$('#cg-send',p);btn.disabled=true;
+    try{
+      await db.collection('changes').add({code:S.code,bookingId:b.id,type:$('#cg-type',p).value,note:$('#cg-note',p).value.trim().slice(0,200),date:b.date,start:+b.start,duration:+b.duration,status:'new',createdAt:Date.now()});
+      const m=chgSent();m[b.id]=1;try{localStorage.setItem('pitch_chg',JSON.stringify(m));}catch(e){}
+      (S.sentChg=S.sentChg||{})[b.id]=1;closeSheet();toast('تم إرسال طلبك');render(true);
+    }catch(e){btn.disabled=false;toast('تعذر الإرسال، حاول تاني');}
+  });
+}
+function changesSection(){
+  const l=S.changes.filter(x=>x.status==='new').sort((a,z)=>(a.createdAt||0)-(z.createdAt||0));
+  if(!l.length)return '';
+  return '<div class="dayline"><h2>طلبات إلغاء أو تغيير من العملاء ('+l.length+')</h2></div><div class="list">'+l.map(x=>{
+    const cu=S.customers.find(c=>c.code===x.code),b=S.bookings.find(y=>y.id===x.bookingId);
+    return '<div class="card form"><div class="kv"><strong>'+esc(cu?cu.name:'عميل')+'</strong><span class="pill '+(x.type==='cancel'?'owe':'even')+'">'+(x.type==='cancel'?'طلب إلغاء':'طلب تغيير')+'</span></div>'
+      +'<div><strong>'+dayLabel(b?b.date:x.date)+'</strong><small>'+fmtTime(b?b.start:x.start)+(b?' · '+durLabel(b.duration):'')+(!b?' (الحجز اتمسح)':stOf(b)!=='booked'?' (الحجز اتسجل خلاص)':'')+'</small></div>'
+      +(x.note?'<p class="sm">'+esc(x.note)+'</p>':'')
+      +'<div class="two">'+(x.type==='cancel'&&b&&stOf(b)==='booked'?'<button class="btn primary" data-act="chgCancel" data-id="'+esc(x.id)+'">نفّذ الإلغاء</button>':'<button class="btn primary" data-act="chgDone" data-id="'+esc(x.id)+'">تمت المراجعة</button>')
+      +'<button class="btn danger" data-act="chgNo" data-id="'+esc(x.id)+'">رفض</button></div></div>';
+  }).join('')+'</div>';
+}
+ACTS.chgCancel=adm(async function(d){
+  const x=S.changes.find(c=>c.id===d.id),b=x&&S.bookings.find(y=>y.id===x.bookingId);if(!x||!b||stOf(b)!=='booked')return;
+  try{
+    await db.doc('bookings/'+b.id).update({status:'cancelled',cancelReason:'طلب العميل من رابط حسابه',cancelOk:true,charged:false,price:0,cancelledAt:Date.now()});
+    await db.doc('changes/'+x.id).update({status:'done'});toast('تم إلغاء الحجز');
+  }catch(e){toast('تعذر الإلغاء');}
+});
+ACTS.chgDone=adm(function(d){db.doc('changes/'+d.id).update({status:'done'}).catch(()=>toast('تعذر التعديل'));});
+ACTS.chgNo=adm(function(d){db.doc('changes/'+d.id).update({status:'rejected'}).catch(()=>toast('تعذر التعديل'));});
+function shiftTxt(s){return shortDate(s.date)+' · '+fmtTime(+s.from)+' إلى '+fmtTime(+s.to);}
+function shiftDayHtml(date){
+  const l=S.shifts.filter(s=>s.date===date).sort((a,z)=>a.from-z.from);if(!l.length)return '';
+  return '<section class="card"><h3>على الشيفت النهاردة</h3>'+l.map(s=>'<div class="kv"><strong>'+esc(staffName(s.staffId)||'موظف')+'</strong><span>'+fmtTime(+s.from)+' إلى '+fmtTime(+s.to)+'</span></div>').join('')+'</section>';
+}
+function shiftHtml(id){
+  const l=S.shifts.filter(s=>s.staffId===id&&s.date>=bizToday()).sort((a,z)=>(a.date+String(a.from).padStart(4,'0'))<(z.date+String(z.from).padStart(4,'0'))?-1:1).slice(0,10);
+  return '<div><h3>الورديات</h3>'+(l.length?l.map(s=>'<div class="kv"><span>'+esc(shiftTxt(s))+'</span><button class="btn small ghost" data-act="shiftDel" data-id="'+esc(s.id)+'" data-sid="'+esc(id)+'">مسح</button></div>').join(''):'<p class="muted sm">مفيش ورديات جاية.</p>')
+    +'<button class="btn" data-act="shiftAdd" data-id="'+esc(id)+'">إضافة وردية</button></div>';
+}
+function myCard(){
+  if(S.role!=='staff'||!S.staffId)return '';
+  const b=staffBal(S.staffId),df=r2(S.closes.filter(c=>c.who===S.staffId).reduce((t,c)=>t+(+c.diff||0),0));
+  const nx=S.shifts.filter(s=>s.staffId===S.staffId&&s.date>=bizToday()).sort((a,z)=>(a.date+String(a.from).padStart(4,'0'))<(z.date+String(z.from).padStart(4,'0'))?-1:1).slice(0,3);
+  return '<section class="card"><h3>حسابي</h3><div class="kv"><span class="muted">عهدتي (معايا)</span><strong class="amt '+(b.held>0?'owe':'')+'">'+money(b.held)+'</strong></div>'
+    +(b.pend>0?'<div class="kv"><span class="muted">توريد بانتظار استلام المدير</span><strong>'+money(b.pend)+'</strong></div>':'')
+    +(df?'<div class="kv"><span class="muted">'+(df<0?'عجز':'زيادة')+' في قفل الأيام</span><strong class="amt '+(df<0?'owe':'credit')+'">'+money(Math.abs(df))+'</strong></div>':'')
+    +(nx.length?'<div><small>ورديتي الجاية</small>'+nx.map(s=>'<div class="kv"><span>'+esc(shiftTxt(s))+'</span></div>').join('')+'</div>':'')+'</section>';
+}
+ACTS.shiftDel=adm(function(d){db.doc('shifts/'+d.id).delete().then(()=>{closeSheet();setTimeout(()=>staffSheet(d.sid),350);},()=>toast('تعذر المسح'));});
+ACTS.shiftAdd=adm(function(d){
+  const sid=d.id,o=S.cfg.open*60,c=S.cfg.close*60,opts=[];for(let t=0;t<=1800;t+=30)opts.push(t);
+  const p=openSheet('وردية جديدة · '+(staffName(sid)||''),
+    '<div class="form"><div class="field"><label for="sh-date">من يوم</label><input id="sh-date" type="date" value="'+bizToday()+'"></div>'
+    +'<div class="field"><label for="sh-days">يتكرر كام يوم ورا بعض</label><input id="sh-days" type="number" inputmode="numeric" min="1" max="60" value="1"></div>'
+    +'<div class="two"><div class="field"><label for="sh-from">من</label><select id="sh-from">'+opts.map(t=>'<option value="'+t+'"'+(t===o?' selected':'')+'>'+fmtTime(t)+'</option>').join('')+'</select></div>'
+    +'<div class="field"><label for="sh-to">إلى</label><select id="sh-to">'+opts.map(t=>'<option value="'+t+'"'+(t===Math.min(c,1800)?' selected':'')+'>'+fmtTime(t)+'</option>').join('')+'</select></div></div>'
+    +'<button class="btn primary" id="sh-save">حفظ</button></div>');
+  $('#sh-save',p).addEventListener('click',async()=>{
+    const dt=$('#sh-date',p).value,n=Math.min(60,Math.max(1,parseInt($('#sh-days',p).value)||1)),f=+$('#sh-from',p).value,t=+$('#sh-to',p).value;
+    if(!dt||t<=f){toast('اختار اليوم ووقت صح');return;}
+    const btn=$('#sh-save',p);btn.disabled=true;
+    try{for(let i=0;i<n;i++)await db.collection('shifts').doc().set({staffId:sid,date:addDays(dt,i),from:f,to:t,createdAt:Date.now()});closeSheet();toast('تم حفظ الوردية');setTimeout(()=>staffSheet(sid),350);}
+    catch(e){btn.disabled=false;toast('تعذر الحفظ');}
+  });
+});
+function fixtures(teams,dbl){
+  const t=teams.slice();if(t.length%2)t.push(null);
+  const n=t.length,rounds=[];
+  for(let r=0;r<n-1;r++){const ms=[];for(let i=0;i<n/2;i++){const a=t[i],b=t[n-1-i];if(a!=null&&b!=null)ms.push(r%2?[b,a]:[a,b]);}rounds.push(ms);t.splice(1,0,t.pop());}
+  const out=[];rounds.forEach((ms,r)=>ms.forEach(m=>out.push({round:r+1,a:m[0],b:m[1]})));
+  if(dbl){const k=rounds.length;rounds.forEach((ms,r)=>ms.forEach(m=>out.push({round:k+r+1,a:m[1],b:m[0]})));}
+  return out.map((m,i)=>Object.assign({id:'m'+(i+1)},m));
+}
+function standings(t){
+  const st={};(t.teams||[]).forEach(n=>{st[n]={n:n,p:0,w:0,d:0,l:0,gf:0,ga:0,pts:0};});
+  (t.matches||[]).forEach(m=>{
+    if(m.sa==null||m.sb==null||!st[m.a]||!st[m.b])return;
+    const A=st[m.a],B=st[m.b];A.p++;B.p++;A.gf+=m.sa;A.ga+=m.sb;B.gf+=m.sb;B.ga+=m.sa;
+    if(m.sa>m.sb){A.w++;B.l++;A.pts+=3;}else if(m.sa<m.sb){B.w++;A.l++;B.pts+=3;}else{A.d++;B.d++;A.pts++;B.pts++;}
+  });
+  return Object.keys(st).map(k=>st[k]).sort((x,y)=>y.pts-x.pts||(y.gf-y.ga)-(x.gf-x.ga)||y.gf-x.gf||x.n.localeCompare(y.n,'ar'));
+}
+function tourView(){
+  if(S.role!=='admin')return '';
+  if(S.tid){const t=S.tournaments.find(x=>x.id===S.tid);if(t)return tourDetail(t);S.tid=null;}
+  return '<div class="dayline"><h2>البطولات</h2><button class="btn primary small" data-act="tourNew">بطولة جديدة</button></div>'
+    +(S.tournaments.length?'<div class="list">'+S.tournaments.slice().sort((a,z)=>(z.createdAt||0)-(a.createdAt||0)).map(t=>{const m=t.matches||[],dn=m.filter(x=>x.sa!=null&&x.sb!=null).length;return '<button class="row" data-act="tourOpen" data-id="'+esc(t.id)+'"><span><strong>'+esc(t.name)+'</strong><small>'+(t.teams||[]).length+' فريق · '+dn+' من '+m.length+' مباراة اتلعبت</small></span></button>';}).join('')+'</div>'
+      :'<div class="empty">لسه مفيش بطولات. اضغط "بطولة جديدة"، اكتب أسماء الفرق وجدول المباريات بيتعمل لوحده.</div>');
+}
+function tourDetail(t){
+  const st=standings(t),ms=t.matches||[],rounds={};
+  ms.forEach(m=>{(rounds[m.round]=rounds[m.round]||[]).push(m);});
+  return '<div class="dayline"><button class="btn ghost small" data-act="tourBack">كل البطولات</button><button class="btn ghost small" data-act="tourDel" data-id="'+esc(t.id)+'">'+(S.armed==='tr-'+t.id?'اضغط تاني للحذف':'حذف البطولة')+'</button></div>'
+    +'<section class="card"><h2>'+esc(t.name)+'</h2><table class="tbl"><thead><tr><th>الفريق</th><th>لعب</th><th>فاز</th><th>تعادل</th><th>خسر</th><th>له</th><th>عليه</th><th>نقاط</th></tr></thead><tbody>'
+    +st.map(r=>'<tr><td>'+esc(r.n)+'</td><td>'+r.p+'</td><td>'+r.w+'</td><td>'+r.d+'</td><td>'+r.l+'</td><td>'+r.gf+'</td><td>'+r.ga+'</td><td><b>'+r.pts+'</b></td></tr>').join('')+'</tbody></table></section>'
+    +Object.keys(rounds).map(r=>'<section class="card"><h3>الجولة '+r+'</h3>'+rounds[r].map(m=>
+      '<div class="led"><div><strong>'+esc(m.a)+' × '+esc(m.b)+'</strong><small>'+(m.date?esc(shortDate(m.date))+' · '+fmtTime(m.start)+' · '+durLabel(m.duration):'لسه ما اتحجزش ملعب')+'</small></div>'
+      +'<div class="stp"><input class="tm-in" id="sa-'+esc(m.id)+'" type="number" inputmode="numeric" min="0" style="width:52px" value="'+(m.sa==null?'':m.sa)+'" aria-label="أهداف '+esc(m.a)+'"><b>-</b><input class="tm-in" id="sb-'+esc(m.id)+'" type="number" inputmode="numeric" min="0" style="width:52px" value="'+(m.sb==null?'':m.sb)+'" aria-label="أهداف '+esc(m.b)+'"></div>'
+      +'<div class="foot"><button class="btn small" data-act="tourScore" data-m="'+esc(m.id)+'">حفظ النتيجة</button>'
+      +(m.blockId?'<button class="btn small ghost" data-act="tourUnbook" data-m="'+esc(m.id)+'">فتح الميعاد</button>':'<button class="btn small ghost" data-act="tourBook" data-m="'+esc(m.id)+'">حجز ملعب</button>')+'</div></div>').join('')+'</section>').join('');
+}
+ACTS.tourOpen=adm(function(d){S.tid=d.id;render(true);});
+ACTS.tourBack=adm(function(){S.tid=null;render(true);});
+ACTS.tourNew=adm(function(){
+  const p=openSheet('بطولة جديدة',
+    '<div class="form"><div class="field"><label for="tn-name">اسم البطولة</label><input id="tn-name" autocomplete="off"></div>'
+    +'<div class="field"><label for="tn-teams">أسماء الفرق (فريق في كل سطر، 3 فرق على الأقل)</label><textarea id="tn-teams" rows="6"></textarea></div>'
+    +'<label class="chk"><input type="checkbox" id="tn-dbl"> دور ذهاب وإياب</label>'
+    +'<button class="btn primary" id="tn-save">إنشاء البطولة وجدول المباريات</button></div>');
+  $('#tn-save',p).addEventListener('click',async()=>{
+    const name=$('#tn-name',p).value.trim().slice(0,60),teams=Array.from(new Set($('#tn-teams',p).value.split('\n').map(x=>x.trim().slice(0,40)).filter(Boolean)));
+    if(!name){toast('اكتب اسم البطولة');return;}
+    if(teams.length<3||teams.length>24){toast('الفرق لازم تبقى من 3 لـ 24');return;}
+    try{const r=db.collection('tournaments').doc();await r.set({name:name,teams:teams,matches:fixtures(teams,$('#tn-dbl',p).checked),createdAt:Date.now()});closeSheet();S.tid=r.id;toast('تم إنشاء البطولة');render(true);}catch(e){toast('تعذر الحفظ');}
+  });
+});
+function tmUpdate(t,mid,patch){
+  return db.doc('tournaments/'+t.id).update({matches:(t.matches||[]).map(m=>m.id===mid?Object.assign({},m,patch):m)});
+}
+ACTS.tourScore=adm(async function(d){
+  const t=S.tournaments.find(x=>x.id===S.tid);if(!t)return;
+  const a=$('#sa-'+d.m).value,b=$('#sb-'+d.m).value;
+  if(a===''||b===''||!(+a>=0)||!(+b>=0)){toast('اكتب نتيجة الفريقين');return;}
+  try{await tmUpdate(t,d.m,{sa:Math.floor(+a),sb:Math.floor(+b)});toast('تم حفظ النتيجة');}catch(e){toast('تعذر الحفظ');}
+});
+ACTS.tourBook=adm(function(d){
+  const t=S.tournaments.find(x=>x.id===S.tid),m=t&&(t.matches||[]).find(x=>x.id===d.m);if(!m)return;
+  const o=S.cfg.open*60,c=S.cfg.close*60;
+  const p=openSheet('حجز ملعب · '+m.a+' × '+m.b,
+    '<div class="form"><div class="field"><label for="tb-date">اليوم</label><input id="tb-date" type="date" value="'+bizToday()+'"></div>'
+    +'<div class="field"><label for="tb-dur">المدة بالدقائق</label><input id="tb-dur" type="number" inputmode="numeric" min="15" step="15" value="60"></div>'
+    +'<div class="field"><label for="tb-start">يبدأ الساعة</label><select id="tb-start"></select></div>'
+    +'<small>الميعاد بيتحجب في جدول الملعب ('+esc(pitchName(curP()))+') باسم البطولة.</small><button class="btn primary" id="tb-save">حجز الميعاد</button></div>');
+  const fill=()=>{
+    const date=$('#tb-date',p).value,dur=Math.max(15,Math.round((parseFloat($('#tb-dur',p).value)||60)/15)*15),opts=[];
+    for(let s=o;s+dur<=c;s+=15){if(!S.bookings.some(x=>x.date===date&&isActive(x)&&pOf(x)===curP()&&x.start<s+dur&&x.start+x.duration>s))opts.push(s);}
+    $('#tb-start',p).innerHTML=opts.length?opts.map(s=>'<option value="'+s+'">'+fmtTime(s)+'</option>').join(''):'<option value="">مفيش وقت فاضي</option>';
+  };
+  fill();$('#tb-date',p).addEventListener('change',fill);$('#tb-dur',p).addEventListener('change',fill);
+  $('#tb-save',p).addEventListener('click',async()=>{
+    const date=$('#tb-date',p).value,start=parseInt($('#tb-start',p).value),dur=Math.max(15,Math.round((parseFloat($('#tb-dur',p).value)||60)/15)*15);
+    if(!date||isNaN(start)){toast('اختار يوم ووقت فاضي');return;}
+    const btn=$('#tb-save',p);btn.disabled=true;
+    try{
+      const br=db.collection('bookings').doc();
+      await br.set({date:date,start:start,duration:dur,status:'blocked',pitch:curP(),reason:'بطولة: '+t.name+' — '+m.a+' × '+m.b,createdAt:Date.now()});
+      await tmUpdate(t,m.id,{date:date,start:start,duration:dur,blockId:br.id});
+      closeSheet();toast('تم حجز الميعاد');
+    }catch(e){btn.disabled=false;toast('تعذر الحفظ');}
+  });
+});
+ACTS.tourUnbook=adm(async function(d){
+  const t=S.tournaments.find(x=>x.id===S.tid),m=t&&(t.matches||[]).find(x=>x.id===d.m);if(!m)return;
+  try{if(m.blockId)await db.doc('bookings/'+m.blockId).delete();await tmUpdate(t,m.id,{date:null,start:null,duration:null,blockId:null});toast('اتفتح الميعاد');}catch(e){toast('تعذر التعديل');}
+});
+ACTS.tourDel=adm(async function(d){
+  if(S.armed!=='tr-'+d.id){S.armed='tr-'+d.id;render(true);return;}
+  S.armed=null;const t=S.tournaments.find(x=>x.id===d.id);if(!t)return;
+  try{for(const m of (t.matches||[]))if(m.blockId)await db.doc('bookings/'+m.blockId).delete().catch(()=>{});await db.doc('tournaments/'+t.id).delete();S.tid=null;toast('اتمسحت البطولة');render(true);}catch(e){toast('تعذر الحذف');}
+});
+function partnerSplit(net){
+  const ps=Array.isArray(S.cfg.partners)?S.cfg.partners:[];if(!ps.length)return '';
+  return '<section class="card"><h3>تقسيم الأرباح</h3>'+ps.map(p=>'<div class="kv"><span>'+esc(p.name)+' ('+p.pct+'٪)</span><strong class="amt '+(net<0?'owe':'credit')+'">'+money(r2(net*p.pct/100))+'</strong></div>').join('')+'<small>من صافي الشهر (محصّل − مصاريف) '+money(net)+'.</small></section>';
+}
+function reportHtml(ym){
+  const st=monthStats(ym),q=ym.split('-').map(Number),title=new Date(q[0],q[1]-1,1,12).toLocaleDateString('ar-EG-u-nu-latn',{month:'long',year:'numeric'});
+  const h1=v=>(Math.round(v*10)/10)+' ساعة';
+  const days=revMonthDays(ym).slice().sort();
+  const rowsD=days.map(k=>{const x=revDay(k);return '<tr><td>'+esc(shortDate(k))+'</td><td>'+money(x.col)+'</td><td>'+money(x.ex)+'</td><td>'+money(x.net)+'</td></tr>';}).join('');
+  const ex={};S.expenses.filter(e=>e.date&&e.date.slice(0,7)===ym).forEach(e=>{const k=e.cat||'أخرى';ex[k]=r2((ex[k]||0)+(+e.amount||0));});
+  const top=Object.keys(st.cust).map(id=>{const c=S.customers.find(x=>x.id===id);return {n:c?c.name:'عميل محذوف',v:st.cust[id].v};}).sort((a,b)=>b.v-a.v).slice(0,5);
+  const ps=Array.isArray(S.cfg.partners)?S.cfg.partners:[];
+  const kv=(a,b)=>'<div class="k"><span>'+a+'</span><b>'+b+'</b></div>';
+  return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>تقرير '+esc(title)+'</title><style>body{font:14px/1.7 system-ui,sans-serif;margin:24px;color:#111}h1{font-size:21px;margin:0}h2{font-size:15px;margin:20px 0 6px;border-bottom:1px solid #bbb;padding-bottom:3px}table{width:100%;border-collapse:collapse}td,th{padding:4px 6px;border-bottom:1px solid #ddd;text-align:center}td:first-child,th:first-child{text-align:start}.k{display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dotted #ccc}small{color:#555}</style></head><body>'
+    +'<h1>'+esc(S.cfg.name)+'</h1><small>تقرير شهر '+esc(title)+'</small>'
+    +'<h2>ملخص الشهر</h2>'+kv('الإشغال',Math.round(st.occ*100)+'٪')+kv('ساعات اللعب والحجز',h1(st.playH))+kv('متوسط سعر الساعة',money(st.avgH))+kv('حجوزات تمت / ملغية',st.nDone+' / '+st.nCanc)
+    +kv('إيراد الحجوزات',money(st.earned))+(st.can?kv('مبيعات الكانتين',money(st.can)):'')+kv('المحصّل',money(st.col))+kv('المصاريف',money(st.exp))+kv('صافي الشهر',money(st.net))
+    +(ps.length?'<h2>تقسيم الأرباح</h2>'+ps.map(p=>kv(esc(p.name)+' ('+p.pct+'٪)',money(r2(st.net*p.pct/100)))).join(''):'')
+    +'<h2>المصاريف</h2>'+(Object.keys(ex).length?Object.keys(ex).map(k=>kv(esc(k),money(ex[k]))).join(''):'<small>مفيش مصاريف.</small>')
+    +'<h2>أفضل العملاء</h2>'+(top.length?top.map(t=>kv(esc(t.n),money(t.v))).join(''):'<small>مفيش حجوزات.</small>')
+    +'<h2>الإيراد اليومي</h2>'+(rowsD?'<table><thead><tr><th>اليوم</th><th>المحصّل</th><th>المصاريف</th><th>الصافي</th></tr></thead><tbody>'+rowsD+'</tbody></table>':'<small>مفيش حركة.</small>')
+    +'<p><small>اتطبع من برنامج '+esc(S.cfg.name)+' في '+esc(shortDate(realToday()))+'</small></p></body></html>';
+}
+function printReport(ym){
+  const h=reportHtml(ym);S.lastReport=h;
+  const old=document.getElementById('rp-frame');if(old)old.remove();
+  const f=document.createElement('iframe');f.id='rp-frame';f.setAttribute('aria-hidden','true');f.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(f);
+  const d=f.contentWindow.document;d.open();d.write(h);d.close();
+  setTimeout(()=>{try{f.contentWindow.focus();f.contentWindow.print();}catch(e){toast('تعذر فتح الطباعة');}},300);
+}
+ACTS.rpPrint=adm(function(){printReport(S.rpm||bizToday().slice(0,7));});
 function pubMsg(){
-  const P=S.pub,price=listPrice(P.start,P.dur),dep=Math.ceil(price/2);
+  const P=S.pub,pp=pubPrice(P),price=pp.price,dep=pp.dep;
   const nm=String(P.name||'').replace(/[|\n]/g,' ').trim(),ph=String(P.phone||'').replace(/[^\d+]/g,'');
   return ['طلب حجز ملعب','الاسم: '+nm,'الموبايل: '+ph,'اليوم: '+dayLabel(P.date),'الميعاد: '+fmtTime(P.start)+' إلى '+fmtTime(P.start+P.dur)+' ('+durLabel(P.dur)+')','السعر المتوقع: '+money(price),'العربون (نصف السعر): '+money(dep),'هحوّل العربون وأبعت لقطة التحويل.','رمز الطلب: #bk|'+P.date+'|'+P.start+'|'+P.dur+'|'+nm+'|'+ph].join('\n');
 }
@@ -558,26 +932,33 @@ async function pubSubmit(){
   const P=S.pub;if(!P||S.pubBusy||P.start==null)return;
   const name=String(P.name||'').replace(/\s+/g,' ').trim().slice(0,60),phone=String(P.phone||'').replace(/[^\d+]/g,'').slice(0,20);
   if(name.length<2||phone.replace(/\D/g,'').length<10){toast('اكتب اسمك ورقم موبايلك');return;}
-  const dur=Math.round(P.dur/15)*15;
+  const dur=Math.round(P.dur/15)*15;S.pitch=P.pitch;
   const w=pubWindows(P.date).find(x=>P.start>=x.start&&P.start+dur<=x.end);
   if(!w){toast('الميعاد ده اتحجز، اختار ميعاد تاني');render(true);return;}
   const r={date:P.date,start:P.start,duration:dur,name:name,phone:phone,status:'awaiting',createdAt:Date.now()};
+  if(pitchList().length>1)r.pitch=curP();
+  if(P.code&&codeInfo(P.code))r.code=String(P.code).trim().slice(0,20);
   S.pubBusy=true;refreshSend();
   try{
     await db.collection('requests').add(r);
-    const price=listPrice(r.start,r.duration);
-    P.sent=Object.assign({},r,{price:price,dep:Math.ceil(price/2)});S.pubBusy=false;render(true);
+    const pp=pubPrice(P);
+    P.sent=Object.assign({},r,{price:pp.price,dep:pp.dep});S.pubBusy=false;render(true);
   }catch(e){S.pubBusy=false;refreshSend();toast('تعذر إرسال الطلب، حاول تاني');}
 }
 function pubAct(a,d){
   const P=S.pub;if(!P)return;
   if(a==='pubDay'){P.date=d.d;P.start=null;render(true);}
+  else if(a==='pubPitch'){P.pitch=d.p;P.start=null;render(true);}
   else if(a==='pubSubmit'){pubSubmit();}
   else if(a==='pubAgain'){P.sent=null;P.start=null;render(true);}
   else if(a==='pubDur'){P.dur=+d.d;render(true);}
+  else if(a==='wlOpen'){(P.wl=P.wl||{}).open=true;render(true);}
+  else if(a==='wlAgain'){P.wl=null;render(true);}
+  else if(a==='wlSend'){wlSend();}
 }
 function publicView(){
   const P=S.pub,today=bizToday(),c=S.cfg;
+  if(!pitchList().some(x=>x.id===P.pitch))P.pitch=pitchList()[0].id;S.pitch=P.pitch;
   if(P.sent)return sentView();
   const days=[];for(let i=0;i<14;i++)days.push(addDays(today,i));
   if(days.indexOf(P.date)<0)P.date=today;
@@ -590,7 +971,7 @@ function publicView(){
   const winsHtml=wins.length?wins.map(w=>'<div class="kv"><strong>'+fmtTime(w.start)+' إلى '+fmtTime(w.end)+'</strong><small>'+durLabel(w.end-w.start)+'</small></div>').join(''):'<p class="muted">مفيش مواعيد فاضية في اليوم ده. جرّب يوم تاني.</p>';
   let form='';
   if(P.start!=null&&mx>=30){
-    const price=listPrice(P.start,P.dur),dep=Math.ceil(price/2);
+    const pp=pubPrice(P),price=pp.price,dep=pp.dep;
     const presets=[30,60,90,120,180].filter(d=>d<=mx);
     const pay=[];
     if(c.wallet)pay.push('محفظة إلكترونية: <b dir="ltr">'+esc(c.wallet)+'</b>');
@@ -603,15 +984,17 @@ function publicView(){
       +'<small>السعر النهائي بيتحدد بعد اللعب حسب الوقت الفعلي.</small>'
       +'<div class="two"><div class="field"><label for="pb-name">اسمك</label><input id="pb-name" autocomplete="name" value="'+esc(P.name)+'"></div>'
       +'<div class="field"><label for="pb-phone">رقم موبايلك</label><input id="pb-phone" type="tel" inputmode="tel" autocomplete="tel" value="'+esc(P.phone)+'"></div></div>'
+      +'<div class="field"><label for="pb-code">كود خصم (لو معاك)</label><input id="pb-code" dir="ltr" autocomplete="off" value="'+esc(P.code||'')+'">'+(P.code?(pp.c?'<small class="amt credit">تم تطبيق '+esc(codeTxt(pp.c))+'</small>':'<small class="amt owe">الكود غير صالح</small>'):'')+'</div>'
       +(pay.length?'<div class="payinfo"><strong>إزاي تدفع العربون</strong><p>حوّل '+money(dep)+' على:</p>'+pay.map(x=>'<p>'+x+'</p>').join('')+'<p class="muted sm">بعد ما تبعت الطلب حوّل العربون وابعت لقطة التحويل على واتساب. الحجز مش بيتأكد إلا بعد ما صاحب الملعب يتأكد إن العربون وصل.</p></div>':'<p class="muted sm">طريقة دفع العربون هتتبعتلك على واتساب. الحجز مش بيتأكد إلا بعد ما صاحب الملعب يتأكد إن العربون وصل.</p>')
       +'<button id="pb-send" class="btn primary" data-act="pubSubmit" disabled>إرسال طلب الحجز</button>'
       +'<small>اكتب اسمك ورقم موبايلك عشان يتفعّل الزر.</small>'
       +'</section>';
   }
   return '<header class="head"><span class="muted sm">حجز ميعاد</span><h1>'+esc(c.name)+'</h1></header>'
+    +(pitchList().length>1?'<div class="chips">'+pitchList().map(x=>'<button class="chip" data-act="pubPitch" data-p="'+esc(x.id)+'" aria-pressed="'+(x.id===P.pitch)+'">'+esc(x.name)+'</button>').join('')+'</div>':'')
     +'<div class="chips">'+chips+'</div>'
     +'<section class="card"><h3>المواعيد الفاضية · '+dayLabel(P.date)+'</h3><div class="form" style="margin-top:8px">'+winsHtml+'</div></section>'
-    +form+feedbackCard();
+    +form+waitCard()+feedbackCard();
 }
 function parseReq(txt){
   const m=/#bk\|(\d{4}-\d{2}-\d{2})\|(\d{1,4})\|(\d{1,3})\|([^|\n]*)\|([^|\n]*)/.exec(String(txt||''));
@@ -621,13 +1004,14 @@ function parseReq(txt){
   return {date:m[1],start:start,duration:dur,name:m[4].trim()||'عميل',phone:m[5].trim()};
 }
 function reqCard(r){
-  const price=listPrice(r.start,r.duration),dep=Math.ceil(price/2);
-  const clash=S.bookings.some(x=>x.date===r.date&&isActive(x)&&x.start<r.start+r.duration&&x.start+x.duration>r.start);
+  const rd=reqDep(r),price=rd.price,dep=rd.dep;
+  const clash=S.bookings.some(x=>x.date===r.date&&isActive(x)&&pOf(x)===(r.pitch||'p1')&&x.start<r.start+r.duration&&x.start+x.duration>r.start);
   const k1='rq-'+r.id,k2='rn-'+r.id;
   return '<div class="card form"><div class="kv"><strong>'+esc(r.name)+'</strong><span class="muted" dir="ltr">'+esc(r.phone||'')+'</span></div>'
-    +'<div><strong>'+dayLabel(r.date)+'</strong><small>'+fmtTime(r.start)+' إلى '+fmtTime(r.start+r.duration)+' · '+durLabel(r.duration)+'</small></div>'
+    +'<div><strong>'+dayLabel(r.date)+(pitchList().length>1&&r.pitch?' · '+esc(pitchName(r.pitch)):'')+'</strong><small>'+fmtTime(r.start)+' إلى '+fmtTime(r.start+r.duration)+' · '+durLabel(r.duration)+'</small></div>'
     +'<div class="kv"><span class="muted">السعر المتوقع</span><strong>'+money(price)+'</strong></div>'
-    +'<div class="kv"><span class="muted">العربون المطلوب (النصف)</span><strong>'+money(dep)+'</strong></div>'
+    +'<div class="kv"><span class="muted">العربون المطلوب ('+(rd.risky?(S.cfg.riskDepositPct||100)+'٪':'النصف')+')</span><strong>'+money(dep)+'</strong></div>'
+    +reqExtra(r,rd)
     +(clash?'<p class="amt owe sm">الميعاد ده اتحجز لحد تاني، مينفعش تأكده.</p>':'')
     +'<div class="two"><button class="btn primary" data-act="reqOk" data-id="'+esc(r.id)+'"'+(clash?' disabled':'')+'>'+(S.armed===k1?'اضغط تاني: العربون وصل':'تم دفع العربون')+'</button>'
     +'<button class="btn danger" data-act="reqNo" data-id="'+esc(r.id)+'">'+(S.armed===k2?'اضغط تاني للرفض':'رفض الطلب')+'</button></div></div>';
@@ -644,7 +1028,7 @@ function reqView0(){
     +(wait.length?'<div class="list">'+wait.map(r=>reqCard(r)).join('')+'</div>':'<div class="empty">مفيش طلبات بانتظار العربون. الطلبات الجديدة بتظهر هنا تلقائي. ولو وصلك طلب على واتساب انسخ رسالته واضغط "إضافة طلب من واتساب".</div>')
     +(hist.length?'<section class="card"><h3>آخر الطلبات</h3>'+hist.map(r=>'<div class="led"><div><strong>'+esc(r.name)+'</strong><small>'+shortDate(r.date)+' · '+fmtTime(r.start)+' · '+durLabel(r.duration)+'</small></div><div class="amt '+(r.status==='confirmed'?'credit':'owe')+'">'+(r.status==='confirmed'?'اتأكد':'اترفض')+'</div><div class="foot"><span></span><button class="btn small ghost" data-act="reqDel" data-id="'+esc(r.id)+'">حذف</button></div></div>').join('')+'</section>':'');
 }
-function reqView(){return reqView0()+feedbackList();}
+function reqView(){return reqView0()+waitlistSection()+changesSection()+feedbackList();}
 function feedbackCard(){
   S.fb=S.fb||{type:'complaint',text:'',name:'',phone:'',sent:false,busy:false};
   const f=S.fb,cust=S.mode==='customer';
@@ -702,14 +1086,14 @@ function pasteSheet(){
 }
 async function confirmReq(id){
   const r=S.requests.find(x=>x.id===id);if(!r||r.status!=='awaiting')return;
-  if(S.bookings.some(x=>x.date===r.date&&isActive(x)&&x.start<r.start+r.duration&&x.start+x.duration>r.start)){toast('الميعاد ده اتحجز لحد تاني');return;}
-  const price=listPrice(r.start,r.duration),dep=Math.ceil(price/2),ph=String(r.phone||'').replace(/\D/g,'');
+  if(S.bookings.some(x=>x.date===r.date&&isActive(x)&&pOf(x)===(r.pitch||'p1')&&x.start<r.start+r.duration&&x.start+x.duration>r.start)){toast('الميعاد ده اتحجز لحد تاني');return;}
+  const rd=reqDep(r),price=rd.price0,dep=rd.dep,ph=String(r.phone||'').replace(/\D/g,'');
   const found=ph.length>=10?S.customers.find(c=>String(c.phone||'').replace(/\D/g,'').slice(-10)===ph.slice(-10)):null;
   try{
     let cid=found?found.id:null;
     if(!cid){const cr=db.collection('customers').doc();await cr.set({name:r.name,phone:r.phone,openingBalance:0,code:genCode(),createdAt:Date.now()});cid=cr.id;}
     const br=db.collection('bookings').doc();
-    await br.set({date:r.date,start:r.start,duration:r.duration,customerId:cid,status:'booked',listPrice:price,price:price,note:'حجز أونلاين',source:'online',createdAt:Date.now()});
+    await br.set({date:r.date,pitch:r.pitch||'p1',start:r.start,duration:r.duration,customerId:cid,status:'booked',listPrice:price,price:price,note:'حجز أونلاين',source:'online',promo:rd.c?String(r.code):'',createdAt:Date.now()});
     await db.collection('payments').doc().set({customerId:cid,bookingId:br.id,amount:dep,date:realToday(),note:'عربون (محفظة/إنستاباي)',createdAt:Date.now()});
     await db.doc('requests/'+id).update({status:'confirmed',bookingId:br.id,confirmedAt:Date.now()});
     toast('تم تأكيد الحجز وظهر في الجدول');
@@ -732,6 +1116,8 @@ function notiKeys(){
   const k=new Map();
   S.requests.filter(r=>r.status==='awaiting').forEach(r=>k.set('r'+r.id,'طلب حجز جديد'+(r.name?' من '+r.name:'')));
   S.feedback.filter(x=>x.status==='new').forEach(x=>k.set('f'+x.id,'شكوى أو اقتراح جديد'));
+  S.waitlist.filter(w=>w.status==='waiting'&&w.date>=bizToday()&&wlFree(w)).forEach(w=>k.set('w'+w.id,'الوقت اتفضى لـ '+w.name+' (قايمة الانتظار)'));
+  S.changes.filter(x=>x.status==='new').forEach(x=>k.set('c'+x.id,(x.type==='cancel'?'طلب إلغاء':'طلب تغيير')+' حجز من عميل'));
   S.remits.filter(r=>r.status==='pending').forEach(r=>k.set('m'+r.id,'توريد بانتظار موافقتك: '+money(r.amount)+' من '+(staffName(r.staffId)||'موظف')));
   return k;
 }
@@ -850,13 +1236,125 @@ async function auditSheet(){
   }catch(e){$('#au-list',p).innerHTML='<p class="amt owe sm">تعذر تحميل السجل. اتأكد إنك نشرت قواعد Firebase الجديدة.</p>';}
 }
 
+/* ---------- core helpers: pitches, price rules, codes ---------- */
+const pitchList=()=>{const a=S.cfg.pitches;return Array.isArray(a)&&a.length?a:[{id:'p1',name:S.cfg.name||'الملعب'}];};
+const pOf=b=>b.pitch||'p1';
+const curP=()=>{const l=pitchList();return l.some(x=>x.id===S.pitch)?S.pitch:l[0].id;};
+const pitchName=id=>{const x=pitchList().find(p=>p.id===id);return x?x.name:'';};
+const DAYN=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+function pctFor(date){
+  const rules=Array.isArray(S.cfg.priceRules)?S.cfg.priceRules:[];if(!date||!rules.length)return 0;
+  const d=parseKey(date).getDay();let t=0;
+  rules.forEach(r=>{if((!r.days||!r.days.length||r.days.indexOf(d)>=0)&&(!r.from||date>=r.from)&&(!r.to||date<=r.to))t+=(+r.pct||0);});
+  return Math.max(-90,Math.min(300,t));
+}
+function ruleTxt(date){const p=pctFor(date);return p?(p>0?'زيادة ':'خصم ')+Math.abs(p)+'٪ في اليوم ده':'';}
+async function saveCfgPart(o){try{await db.doc('settings/main').set(Object.assign({},S.cfg,o));return true;}catch(e){toast('تعذر الحفظ');return false;}}
+function codeInfo(txt){
+  const t=String(txt||'').trim().toLowerCase();if(!t)return null;
+  const td=realToday(),cs=Array.isArray(S.cfg.codes)?S.cfg.codes:[];
+  return cs.find(x=>String(x.code||'').toLowerCase()===t&&(!x.from||td>=x.from)&&(!x.to||td<=x.to))||null;
+}
+const applyCode=(price,c)=>c?Math.max(0,Math.round(c.kind==='amt'?price-(+c.value||0):price*(1-(+c.value||0)/100))):price;
+const codeTxt=c=>c.kind==='amt'?'خصم '+money(c.value):'خصم '+c.value+'٪';
+function pitchTabs(){
+  const l=pitchList();if(l.length<2)return '';
+  return '<div class="chips ptabs">'+l.map(p=>'<button class="chip" data-act="pitchSel" data-p="'+esc(p.id)+'" aria-pressed="'+(curP()===p.id)+'">'+esc(p.name)+'</button>').join('')+'</div>';
+}
+ACTS.pitchSel=function(d){S.pitch=d.p;render(true);};
+function pitchesCard(){
+  const l=pitchList();
+  return '<section class="card form"><h3>الملاعب</h3><small>لو عندك أكتر من ملعب ضيفهم هنا. هيظهر اختيار الملعب في الجدول وفي صفحة الحجز، وكل ملعب ليه جدوله.</small>'
+    +l.map(p=>'<div class="field"><input class="pt-name" data-id="'+esc(p.id)+'" value="'+esc(p.name)+'" aria-label="اسم الملعب"></div>').join('')
+    +'<div class="two"><button class="btn" data-act="pitchSave">حفظ الأسماء</button></div>'
+    +'<div class="field"><label for="pt-new">ملعب جديد</label><input id="pt-new" autocomplete="off" placeholder="مثال: ملعب 2"></div><button class="btn" data-act="pitchAdd">إضافة ملعب</button></section>';
+}
+ACTS.pitchSave=adm(function(){
+  const l=pitchList().map(p=>({id:p.id,name:p.name}));
+  document.querySelectorAll('.pt-name').forEach(i=>{const x=l.find(p=>p.id===i.dataset.id);if(x&&i.value.trim())x.name=i.value.trim().slice(0,40);});
+  saveCfgPart({pitches:l}).then(o=>o&&toast('تم حفظ الأسماء'));
+});
+ACTS.pitchAdd=adm(function(){
+  const n=$('#pt-new').value.trim();if(!n){toast('اكتب اسم الملعب');return;}
+  const l=pitchList().map(p=>({id:p.id,name:p.name}));
+  const mx=l.reduce((t,p)=>Math.max(t,+String(p.id).replace(/\D/g,'')||0),0);
+  l.push({id:'p'+(mx+1),name:n.slice(0,40)});
+  saveCfgPart({pitches:l}).then(o=>o&&toast('تم إضافة الملعب'));
+});
+function rulesCard(){
+  const rs=Array.isArray(S.cfg.priceRules)?S.cfg.priceRules:[];
+  return '<section class="card form"><h3>أسعار حسب اليوم والموسم</h3><small>زيادة أو خصم بنسبة على سعر الساعة في أيام معينة أو فترة معينة (مثلاً الخميس والجمعة +20٪، أو خصم 15٪ في الأيام الضعيفة).</small>'
+    +rs.map((r,i)=>'<div class="led"><div><strong>'+esc(r.name||'قاعدة')+'</strong><small>'+(r.pct>0?'+':'')+r.pct+'٪ · '+(r.days&&r.days.length?r.days.map(d=>DAYN[d]).join('، '):'كل الأيام')+(r.from||r.to?' · '+(r.from||'…')+' إلى '+(r.to||'…'):'')+'</small></div><div class="foot"><span></span><button class="btn small ghost" data-act="ruleDel" data-i="'+i+'">حذف</button></div></div>').join('')
+    +'<div class="field"><label for="rl-name">اسم القاعدة</label><input id="rl-name" autocomplete="off" placeholder="مثال: الخميس والجمعة"></div>'
+    +'<div class="field"><label>الأيام (من غير اختيار = كل الأيام)</label><div class="tg">'+DAYN.map((n,i)=>'<label class="chk"><input type="checkbox" class="rl-day" value="'+i+'">'+n+'</label>').join('')+'</div></div>'
+    +'<div class="two"><div class="field"><label for="rl-from">من تاريخ</label><input id="rl-from" type="date"></div><div class="field"><label for="rl-to">لحد تاريخ</label><input id="rl-to" type="date"></div></div>'
+    +'<div class="field"><label for="rl-pct">النسبة ٪ (موجب = زيادة، سالب = خصم)</label><input id="rl-pct" type="number" inputmode="decimal" step="any"></div>'
+    +'<button class="btn" data-act="ruleAdd">إضافة القاعدة</button></section>';
+}
+ACTS.ruleAdd=adm(function(){
+  const pct=parseFloat($('#rl-pct').value);if(!(pct>-100)||!isFinite(pct)||pct===0){toast('اكتب النسبة (مثلاً 20 أو -15)');return;}
+  const days=Array.from(document.querySelectorAll('.rl-day:checked')).map(i=>+i.value);
+  const r={name:$('#rl-name').value.trim().slice(0,40)||'قاعدة',days:days,from:$('#rl-from').value||'',to:$('#rl-to').value||'',pct:pct};
+  saveCfgPart({priceRules:(Array.isArray(S.cfg.priceRules)?S.cfg.priceRules:[]).concat([r])}).then(o=>o&&toast('تم إضافة القاعدة'));
+});
+ACTS.ruleDel=adm(function(d){
+  const rs=(Array.isArray(S.cfg.priceRules)?S.cfg.priceRules:[]).filter((x,i)=>i!==+d.i);
+  saveCfgPart({priceRules:rs}).then(o=>o&&toast('اتمسحت القاعدة'));
+});
+function codesCard(){
+  const cs=Array.isArray(S.cfg.codes)?S.cfg.codes:[];
+  return '<section class="card form"><h3>أكواد الخصم</h3><small>العميل يكتب الكود في صفحة الحجز، وبيتطبق الخصم على السعر والعربون. وتقدر تطبّقه يدوي وقت تسجيل "تم". الأكواد مش سرية، فاستخدمها للعروض العامة.</small>'
+    +cs.map((c,i)=>'<div class="led"><div><strong dir="ltr">'+esc(c.code)+'</strong><small>'+esc(codeTxt(c))+(c.from||c.to?' · '+(c.from||'…')+' إلى '+(c.to||'…'):'')+'</small></div><div class="foot"><span></span><button class="btn small ghost" data-act="codeDel" data-i="'+i+'">حذف</button></div></div>').join('')
+    +'<div class="two"><div class="field"><label for="cd-code">الكود</label><input id="cd-code" dir="ltr" autocomplete="off" placeholder="RAMADAN"></div>'
+    +'<div class="field"><label for="cd-kind">النوع</label><select id="cd-kind"><option value="pct">نسبة ٪</option><option value="amt">مبلغ ثابت (ج)</option></select></div></div>'
+    +'<div class="field"><label for="cd-val">قيمة الخصم</label><input id="cd-val" type="number" inputmode="decimal" min="0" step="any"></div>'
+    +'<div class="two"><div class="field"><label for="cd-from">صالح من</label><input id="cd-from" type="date"></div><div class="field"><label for="cd-to">لحد</label><input id="cd-to" type="date"></div></div>'
+    +'<button class="btn" data-act="codeAdd">إضافة الكود</button></section>';
+}
+ACTS.codeAdd=adm(function(){
+  const code=$('#cd-code').value.trim().replace(/\s+/g,'').slice(0,20),val=parseFloat($('#cd-val').value),kind=$('#cd-kind').value;
+  if(!code){toast('اكتب الكود');return;}
+  if(!(val>0)||(kind==='pct'&&val>100)){toast('اكتب قيمة الخصم صح');return;}
+  const cs=Array.isArray(S.cfg.codes)?S.cfg.codes:[];
+  if(cs.some(c=>String(c.code).toLowerCase()===code.toLowerCase())){toast('الكود ده موجود');return;}
+  saveCfgPart({codes:cs.concat([{code:code,kind:kind,value:val,from:$('#cd-from').value||'',to:$('#cd-to').value||''}])}).then(o=>o&&toast('تم إضافة الكود'));
+});
+ACTS.codeDel=adm(function(d){saveCfgPart({codes:(Array.isArray(S.cfg.codes)?S.cfg.codes:[]).filter((x,i)=>i!==+d.i)}).then(o=>o&&toast('اتمسح الكود'));});
+function policyCard(){
+  const c=S.cfg;
+  return '<section class="card form"><h3>الولاء والإلغاء والعملاء</h3>'
+    +'<div class="field"><label for="po-loy">ساعة مجانية كل كام ساعة لعب (0 = متقفل)</label><input id="po-loy" type="number" inputmode="numeric" min="0" value="'+esc(c.loyaltyEvery||0)+'"></div>'
+    +'<div class="field"><label for="po-can">العميل يقدر يطلب إلغاء/تغيير قبل الحجز بكام ساعة (0 = متقفل)</label><input id="po-can" type="number" inputmode="numeric" min="0" value="'+esc(c.cancelHours==null?6:c.cancelHours)+'"></div>'
+    +'<div class="field"><label for="po-risk">عربون العميل اللي بيلغي كتير أو بيتأخر (٪ من السعر)</label><input id="po-risk" type="number" inputmode="numeric" min="50" max="100" value="'+esc(c.riskDepositPct||100)+'"></div>'
+    +'<button class="btn" data-act="policySave">حفظ</button></section>';
+}
+ACTS.policySave=adm(function(){
+  const loy=Math.max(0,parseInt($('#po-loy').value)||0),can=Math.max(0,parseInt($('#po-can').value)||0),rk=Math.min(100,Math.max(50,parseInt($('#po-risk').value)||100));
+  saveCfgPart({loyaltyEvery:loy,cancelHours:can,riskDepositPct:rk}).then(o=>o&&toast('تم الحفظ'));
+});
+function partnersCard(){
+  const ps=Array.isArray(S.cfg.partners)?S.cfg.partners:[],tot=ps.reduce((t,p)=>t+(+p.pct||0),0);
+  return '<section class="card form"><h3>الشركاء وتقسيم الأرباح</h3><small>نسب الشركاء من صافي الشهر بتظهر في التقارير.</small>'
+    +ps.map((p,i)=>'<div class="led"><div><strong>'+esc(p.name)+'</strong><small>'+p.pct+'٪</small></div><div class="foot"><span></span><button class="btn small ghost" data-act="partnerDel" data-i="'+i+'">حذف</button></div></div>').join('')
+    +(ps.length&&Math.round(tot*100)/100!==100?'<p class="amt owe sm">مجموع النسب '+tot+'٪ ومفروض يبقى 100٪.</p>':'')
+    +'<div class="two"><div class="field"><label for="pn-name">اسم الشريك</label><input id="pn-name" autocomplete="off"></div><div class="field"><label for="pn-pct">النسبة ٪</label><input id="pn-pct" type="number" inputmode="decimal" min="0" max="100" step="any"></div></div>'
+    +'<button class="btn" data-act="partnerAdd">إضافة شريك</button></section>';
+}
+ACTS.partnerAdd=adm(function(){
+  const n=$('#pn-name').value.trim().slice(0,40),pc=parseFloat($('#pn-pct').value);
+  if(!n||!(pc>0&&pc<=100)){toast('اكتب الاسم والنسبة');return;}
+  saveCfgPart({partners:(Array.isArray(S.cfg.partners)?S.cfg.partners:[]).concat([{name:n,pct:pc}])}).then(o=>o&&toast('تم إضافة الشريك'));
+});
+ACTS.partnerDel=adm(function(d){saveCfgPart({partners:(Array.isArray(S.cfg.partners)?S.cfg.partners:[]).filter((x,i)=>i!==+d.i)}).then(o=>o&&toast('اتمسح الشريك'));});
+function settingsMore(){return pitchesCard()+rulesCard()+codesCard()+policyCard()+partnersCard()+(typeof itemsCard==='function'?itemsCard():'');}
+
 function staffName(id){const s=S.staff.find(x=>x.id===id);return s?s.name:'';}
 function monthStats(ym){
   const bs=S.bookings.filter(b=>b.date&&b.date.slice(0,7)===ym);
   const hrs=a=>a.reduce((t,b)=>t+(+b.duration||0),0)/60;
   const done=bs.filter(b=>stOf(b)==='done'),canc=bs.filter(b=>stOf(b)==='cancelled'),blk=bs.filter(b=>stOf(b)==='blocked'),play=bs.filter(b=>stOf(b)==='done'||stOf(b)==='booked');
   const y=+ym.slice(0,4),m=+ym.slice(5),days=new Date(y,m,0).getDate();
-  const avail=Math.max(0,days*(S.cfg.close-S.cfg.open)-hrs(blk));
+  const avail=Math.max(0,days*(S.cfg.close-S.cfg.open)*pitchList().length-hrs(blk));
   const wd=[0,0,0,0,0,0,0],hr={};
   play.forEach(b=>{wd[(parseKey(b.date).getDay()+1)%7]+=b.duration/60;for(let t=b.start;t<b.start+b.duration;t+=15){const h=Math.floor(t/60);hr[h]=(hr[h]||0)+0.25;}});
   const charged=canc.filter(b=>b.charged),billed=done.concat(charged),cust={};
@@ -864,7 +1362,7 @@ function monthStats(ym){
   const col=r2(S.payments.filter(p=>p.date&&p.date.slice(0,7)===ym).reduce((t,p)=>t+(+p.amount||0),0));
   const exp=r2(S.expenses.filter(e=>e.date&&e.date.slice(0,7)===ym).reduce((t,e)=>t+(+e.amount||0),0));
   const doneH=hrs(done),doneV=r2(done.reduce((t,b)=>t+(+b.price||0),0));
-  return {days:days,avail:avail,playH:hrs(play),occ:avail>0?hrs(play)/avail:0,nDone:done.length,nCanc:canc.length,nCharged:charged.length,chargedV:r2(charged.reduce((t,b)=>t+(+b.price||0),0)),earned:r2(billed.reduce((t,b)=>t+(+b.price||0),0)),col:col,exp:exp,net:r2(col-exp),avgH:doneH>0?Math.round(doneV/doneH):0,doneH:doneH,wd:wd,hr:hr,cust:cust};
+  return {can:r2(S.sales.filter(s=>s.date&&s.date.slice(0,7)===ym).reduce((t,s)=>t+(+s.total||0),0)),days:days,avail:avail,playH:hrs(play),occ:avail>0?hrs(play)/avail:0,nDone:done.length,nCanc:canc.length,nCharged:charged.length,chargedV:r2(charged.reduce((t,b)=>t+(+b.price||0),0)),earned:r2(billed.reduce((t,b)=>t+(+b.price||0),0)),col:col,exp:exp,net:r2(col-exp),avgH:doneH>0?Math.round(doneV/doneH):0,doneH:doneH,wd:wd,hr:hr,cust:cust};
 }
 function rpBars(items){
   const mx=Math.max.apply(null,items.map(i=>i.v).concat([0.0001]));
@@ -893,10 +1391,13 @@ function reportsView(){
     if(hMin&&hMin.v<hMax.v)tips.push('أقل ساعة طلب عليها: '+hMin.l+'.');
   }
   return '<div class="datenav"><button class="btn ghost small" data-act="rpMonth" data-m="-1">الشهر السابق</button><h2 style="text-align:center">'+title+'</h2><button class="btn ghost small" data-act="rpMonth" data-m="1">الشهر التالي</button></div>'
+    +'<div class="dayline"><span></span><button class="btn small" data-act="rpPrint">تقرير الشهر PDF</button></div>'
     +'<div class="summary"><div><small>الإشغال</small><b>'+Math.round(st.occ*100)+'٪</b></div><div><small>ساعات اللعب والحجز</small><b>'+h1(st.playH)+'</b></div><div><small>متوسط سعر الساعة</small><b>'+money(st.avgH)+'</b></div></div>'
     +rpDelta(st.playH,prev.playH)
     +'<div class="summary"><div><small>إيراد الحجوزات</small><b>'+money(st.earned)+'</b></div><div><small>المحصّل</small><b>'+money(st.col)+'</b></div><div><small>المصاريف</small><b>'+money(st.exp)+'</b></div></div>'
     +'<div class="two-stat"><div><small>صافي الشهر (محصّل − مصاريف)</small><b class="amt '+(st.net<0?'owe':'credit')+'">'+money(st.net)+'</b>'+rpDelta(st.net,prev.net)+'</div><div><small>حجوزات تمت / ملغية</small><b>'+st.nDone+' / '+st.nCanc+'</b><small class="muted">'+(st.nCharged?st.nCharged+' إلغاء اتحسب ('+money(st.chargedV)+')':'من غير إلغاء محسوب')+'</small></div></div>'
+    +partnerSplit(st.net)
+    +(st.can?'<div class="card kv"><span class="muted">مبيعات الكانتين</span><strong>'+money(st.can)+'</strong></div>':'')
     +(tips.length?'<section class="card"><h3>ملاحظات</h3>'+tips.map(t=>'<p style="margin:4px 0">'+esc(t)+'</p>').join('')+'</section>':'')
     +'<section class="card"><h3>الأيام (ساعات)</h3>'+rpBars(wdn.map((n,i)=>({l:n,v:st.wd[i],t:h1(st.wd[i])})))+'</section>'
     +'<section class="card"><h3>الساعات</h3>'+rpBars(hoursItems)+'</section>'
@@ -1047,7 +1548,7 @@ function staffSheet(id){
   const p=openSheet(s.name,
     '<div class="form"><div class="kv"><span class="muted">معاه دلوقتي</span><strong class="amt '+(b.held>0?'owe':'')+'">'+money(b.held)+'</strong></div>'
     +(b.open?'<div class="kv"><span class="muted">رصيد من فترة سابقة</span><strong>'+money(b.open)+'</strong></div>':'')
-    +shortHtml(id)+'<div class="kv"><span class="muted">إجمالي اللي جمعه</span><strong>'+money(b.col)+'</strong></div>'
+    +shortHtml(id)+shiftHtml(id)+'<div class="kv"><span class="muted">إجمالي اللي جمعه</span><strong>'+money(b.col)+'</strong></div>'
     +'<div class="kv"><span class="muted">اللي اتورّد واتستلم</span><strong>'+money(b.rec)+'</strong></div>'
     +(b.pend>0?'<div class="kv"><span class="muted">توريد بانتظار استلامك</span><strong>'+money(b.pend)+'</strong></div>':'')
     +'<div class="card form"><h3>تسجيل توريد</h3><div class="field"><label for="rm-amt">المبلغ اللي ورّده (ج)</label><input id="rm-amt" type="number" inputmode="decimal" min="0" step="any" value="'+(open>0?open:'')+'"></div>'
@@ -1114,7 +1615,7 @@ function staffSheet(id){
 /* ---------- sheets ---------- */
 function blockNewSheet(){
   const date=S.date,o=S.cfg.open*60,c=S.cfg.close*60;
-  const day=()=>S.bookings.filter(b=>b.date===date&&isActive(b));
+  const day=()=>S.bookings.filter(b=>b.date===date&&isActive(b)&&pOf(b)===curP());
   const free=[];for(let t=o;t+15<=c;t+=15){if(!day().some(b=>t>=b.start&&t<b.start+b.duration))free.push(t);}
   if(!free.length){toast('اليوم كله محجوز');return;}
   const p=openSheet('حجب وقت · '+dayLabel(date),
@@ -1127,11 +1628,11 @@ function blockNewSheet(){
     const start=+$('#bl-start',p).value,dur=Math.max(15,Math.round((parseFloat($('#bl-dur',p).value)||60)/15)*15),days=Math.min(60,Math.max(1,parseInt($('#bl-days',p).value)||1)),reason=$('#bl-reason',p).value.trim().slice(0,80);
     if(start+dur>c){toast('المدة بتعدّي نهاية اليوم');return;}
     const dates=[],clash=[];
-    for(let i=0;i<days;i++){const d=addDays(date,i);if(S.bookings.some(x=>x.date===d&&isActive(x)&&x.start<start+dur&&x.start+x.duration>start))clash.push(d);else dates.push(d);}
+    for(let i=0;i<days;i++){const d=addDays(date,i);if(S.bookings.some(x=>x.date===d&&isActive(x)&&pOf(x)===curP()&&x.start<start+dur&&x.start+x.duration>start))clash.push(d);else dates.push(d);}
     if(!dates.length){toast('الوقت ده محجوز في الأيام دي');return;}
     const btn=$('#bl-save',p);btn.disabled=true;
     try{
-      for(let i=0;i<dates.length;i+=10)await Promise.all(dates.slice(i,i+10).map(d=>db.collection('bookings').doc().set({date:d,start:start,duration:dur,status:'blocked',reason:reason,createdAt:Date.now()})));
+      for(let i=0;i<dates.length;i+=10)await Promise.all(dates.slice(i,i+10).map(d=>db.collection('bookings').doc().set({date:d,start:start,duration:dur,status:'blocked',pitch:curP(),reason:reason,createdAt:Date.now()})));
       closeSheet();toast('تم حجب '+dates.length+(dates.length>1?' يوم':' وقت')+(clash.length?' وتخطّينا '+clash.length+' فيهم حجوزات':''));
     }catch(e){btn.disabled=false;toast('تعذر الحفظ');}
   });
@@ -1152,7 +1653,7 @@ function openSheet(title,body){
 
 function bookingSheet(preStart){
   const date=S.date,o=S.cfg.open*60,c=S.cfg.close*60;
-  const day=()=>S.bookings.filter(b=>b.date===date&&isActive(b));
+  const day=()=>S.bookings.filter(b=>b.date===date&&isActive(b)&&pOf(b)===curP());
   const maxDur=s=>{let lim=c;day().forEach(b=>{if(b.start>s&&b.start<lim)lim=b.start;});return lim-s;};
   const free=[];for(let t=o;t+15<=c;t+=15){if(!day().some(b=>t>=b.start&&t<b.start+b.duration)&&maxDur(t)>=15)free.push(t);}
   if(!free.length){toast('اليوم كله محجوز');return;}
@@ -1177,8 +1678,8 @@ function bookingSheet(preStart){
   const sel=$('#bk-cust',p),startSel=$('#bk-start',p),box=$('#bk-durs',p);
   startSel.value=String(start);
   let list=0;
-  function calc(){list=listPrice(start,dur);$('#bk-list',p).textContent=money(list);}
-  $('#bk-rates',p).textContent='نهاراً '+money(S.cfg.dayPrice)+' للساعة · من '+fmtTime(S.cfg.nightFrom*60)+' ليلاً '+money(S.cfg.nightPrice)+' للساعة';
+  function calc(){list=listPrice(start,dur,date);$('#bk-list',p).textContent=money(list);}
+  $('#bk-rates',p).textContent='نهاراً '+money(S.cfg.dayPrice)+' للساعة · من '+fmtTime(S.cfg.nightFrom*60)+' ليلاً '+money(S.cfg.nightPrice)+' للساعة'+(ruleTxt(date)?' · '+ruleTxt(date):'');
   if(!custs.length){sel.value='__new';$('#bk-new',p).hidden=false;}
   function paint(){
     const a=allowed();
@@ -1206,14 +1707,14 @@ function bookingSheet(preStart){
       if(cid==='__new'){const cr=db.collection('customers').doc();await cr.set({name:name,phone:phone,code:genCode(),createdAt:Date.now()});cid=cr.id;}
       const br=db.collection('bookings').doc();
       const months=+$('#bk-rep',p).value||0,sid=months?genCode():null,bnote=$('#bk-note',p).value.trim();
-      const base={start:start,duration:dur,customerId:cid,status:'booked',listPrice:list,price:list,note:bnote,createdAt:Date.now()};
+      const base={pitch:curP(),start:start,duration:dur,customerId:cid,status:'booked',listPrice:list,price:list,note:bnote,createdAt:Date.now()};
       if(sid)base.seriesId=sid;
       await br.set(Object.assign({date:date},base));
       let made=1,skipped=0;
       if(months){
         const ed=parseKey(date);ed.setMonth(ed.getMonth()+months);const endKey=ymd(ed),more=[];
         for(let d=addDays(date,7);d<=endKey;d=addDays(d,7)){
-          if(S.bookings.some(x=>x.date===d&&isActive(x)&&x.start<start+dur&&x.start+x.duration>start))skipped++;else more.push(d);
+          if(S.bookings.some(x=>x.date===d&&isActive(x)&&pOf(x)===curP()&&x.start<start+dur&&x.start+x.duration>start))skipped++;else more.push(d);
         }
         for(let i=0;i<more.length;i+=10)await Promise.all(more.slice(i,i+10).map(d=>db.collection('bookings').doc().set(Object.assign({date:d},base))));
         made+=more.length;
@@ -1291,14 +1792,17 @@ function pendingSheet(b){
 function completeSheet(id){
   const bk=S.bookings.find(x=>x.id===id);if(!bk)return;
   const c=S.customers.find(x=>x.id===bk.customerId);if(!c)return;
-  const net0=balOf(balances(),c.id).net,list=+bk.listPrice||listPrice(bk.start,bk.duration);
+  const net0=balOf(balances(),c.id).net,list=+bk.listPrice||listPrice(bk.start,bk.duration,bk.date);
   const pst=pkgState(c.id),pkgLeft=pst.left;let pkgOn=false,pkgCov=0;
+  const lst=loyaltyState(c.id);let loyOn=false,loyCov=0,promoC=codeInfo(bk.promo)||null;
   const dep=S.payments.filter(x=>x.bookingId===id).reduce((a,x)=>a+(+x.amount||0),0);
   const p=openSheet('تسجيل اللعب · تم',
     '<div class="form"><div class="kv"><span class="muted">العميل</span><strong>'+esc(c.name)+'</strong></div>'
     +'<div class="kv"><span class="muted">'+dayLabel(bk.date)+'</span><strong>'+fmtTime(bk.start)+' · '+durLabel(bk.duration)+'</strong></div>'
     +'<div class="kv"><span class="muted">السعر حسب سعر الساعة</span><strong>'+money(list)+'</strong></div>'
     +(pkgLeft>0?'<div class="field"><label class="chk"><input type="checkbox" id="cp-pkg"> خصم من باقة العميل (متبقي '+hoursTxt(pkgLeft)+')</label></div>':'')
+    +(lst.freeMin>=15?'<div class="field"><label class="chk"><input type="checkbox" id="cp-loy"> استخدم ساعات الولاء المجانية (متاح '+hoursTxt(lst.freeMin)+')</label></div>':'')
+    +'<div class="field"><label for="cp-code">كود خصم (اختياري)</label><input id="cp-code" dir="ltr" autocomplete="off" value="'+esc(bk.promo||'')+'"><small id="cp-codest"></small></div>'
     +(dep>0?'<div class="kv"><span class="muted">عربون مدفوع قبل كده</span><strong>'+money(dep)+'</strong></div>':'')
     +'<div class="two"><div class="field"><label for="cp-disc">خصم (اختياري)</label><input id="cp-disc" type="number" inputmode="decimal" min="0" step="any"></div>'
     +'<div class="field"><label for="cp-dunit">نوع الخصم</label><select id="cp-dunit"><option value="amt">جنيه</option><option value="pct">نسبة %</option></select></div></div>'
@@ -1314,20 +1818,28 @@ function completeSheet(id){
   priceI.value=String(list);after();
   priceI.addEventListener('input',()=>{const v=parseFloat(priceI.value);if(v>=0){const x=r2(list-v);discI.value=x>0?String(x):'';unitS.value='amt';}after();});
   discI.addEventListener('input',calc);unitS.addEventListener('change',calc);paidI.addEventListener('input',after);
-  const pkI=$('#cp-pkg',p);
-  if(pkI)pkI.addEventListener('change',()=>{
-    pkgOn=pkI.checked;
-    if(pkgOn){pkgCov=Math.min(bk.duration,pkgLeft);const unit=pst.unit>0?pst.unit:list/Math.max(0.25,bk.duration/60);priceI.value=String(r2(pkgCov/60*unit+list*(bk.duration-pkgCov)/bk.duration));discI.value='';}
-    else{pkgCov=0;calc();}
+  const pkI=$('#cp-pkg',p),loI=$('#cp-loy',p),cdI=$('#cp-code',p);
+  function recompute(){
+    const dur=bk.duration;
+    pkgCov=pkgOn?Math.min(dur,pkgLeft):0;loyCov=loyOn?Math.min(dur-pkgCov,lst.freeMin):0;
+    const unit=pst.unit>0?pst.unit:list/Math.max(0.25,dur/60);
+    let v=pkgCov/60*unit+list*(dur-pkgCov-loyCov)/dur;
+    v=applyCode(v,promoC);
+    priceI.value=String(r2(v));discI.value='';
+    $('#cp-codest',p).textContent=promoC?'تم تطبيق '+codeTxt(promoC):(cdI.value.trim()?'الكود غير صالح':'');
     after();
-  });
+  }
+  if(pkI)pkI.addEventListener('change',()=>{pkgOn=pkI.checked;recompute();});
+  if(loI)loI.addEventListener('change',()=>{loyOn=loI.checked;recompute();});
+  cdI.addEventListener('change',()=>{promoC=codeInfo(cdI.value);recompute();});
+  if(promoC)recompute();
   $('#cp-all',p).addEventListener('click',()=>{const pr=parseFloat(priceI.value)||0;paidI.value=String(Math.max(0,r2(pr-dep)));after();});
   $('#cp-save',p).addEventListener('click',async()=>{
     const price=parseFloat(priceI.value);if(!(price>=0)){toast('اكتب المبلغ المحسوب');return;}
     const paid=parseFloat(paidI.value)||0;if(paid<0){toast('المبلغ المدفوع غير صحيح');return;}
     const btn=$('#cp-save',p);btn.disabled=true;
     try{
-      await db.doc('bookings/'+id).update({status:'done',price:price,listPrice:list,discount:Math.max(0,r2(list-price)),pkgMin:pkgOn?pkgCov:0,doneAt:Date.now()});
+      await db.doc('bookings/'+id).update({status:'done',price:price,listPrice:list,discount:Math.max(0,r2(list-price)),pkgMin:pkgOn?pkgCov:0,loyaltyMin:loyOn?loyCov:0,promo:promoC?promoC.code:'',doneAt:Date.now()});
       if(paid>0)await db.collection('payments').doc().set({customerId:c.id,bookingId:id,collectedBy:csel(p,'#cp-staff'),amount:paid,date:realToday(),note:'دفعة بعد اللعب',createdAt:Date.now()});
       closeSheet();toast('تم تسجيل الحجز');
     }catch(e){btn.disabled=false;toast('تعذر الحفظ، حاول تاني');}
@@ -1337,7 +1849,7 @@ function completeSheet(id){
 function cancelSheet(id){
   const bk=S.bookings.find(x=>x.id===id);if(!bk)return;
   const c=S.customers.find(x=>x.id===bk.customerId);if(!c)return;
-  const list=+bk.listPrice||listPrice(bk.start,bk.duration);
+  const list=+bk.listPrice||listPrice(bk.start,bk.duration,bk.date);
   let conv=bk.cancelOk!==false;
   const p=openSheet('إلغاء الحجز',
     '<div class="form"><div class="kv"><span class="muted">العميل</span><strong>'+esc(c.name)+'</strong></div>'
@@ -1372,7 +1884,7 @@ function cancelledSheet(b){
   $('#bc-edit',p).addEventListener('click',()=>{closeSheet();cancelSheet(id);});
   $('#bc-cust',p).addEventListener('click',()=>{closeSheet();S.tab='customers';S.cid=b.customerId;render(true);});
   $('#bc-undo',p).addEventListener('click',async()=>{
-    if(S.bookings.some(x=>x.id!==id&&x.date===b.date&&isActive(x)&&x.start<b.start+b.duration&&x.start+x.duration>b.start)){toast('الميعاد ده اتحجز لحد تاني');return;}
+    if(S.bookings.some(x=>x.id!==id&&x.date===b.date&&isActive(x)&&pOf(x)===pOf(b)&&x.start<b.start+b.duration&&x.start+x.duration>b.start)){toast('الميعاد ده اتحجز لحد تاني');return;}
     try{await db.doc('bookings/'+id).update({status:'booked',charged:false,price:+b.listPrice||0});closeSheet();toast('رجع الحجز لمحجوز');}catch(e){toast('تعذر التعديل');}
   });
   const del=$('#bc-del',p);let armed=false;
@@ -1432,7 +1944,7 @@ async function saveSettings(){
   if(close<=open){toast('نهاية الحجز لازم تكون بعد البداية');return;}
   if(!(dayP>=0)||!(nightP>=0)){toast('اكتب سعر الساعة نهاراً وليلاً');return;}
   const cfg={name:$('#st-name').value.trim()||DEF.name,open:open,close:close,dayPrice:dayP,nightPrice:nightP,nightFrom:nf,waPhone:$('#st-wa').value.trim(),wallet:$('#st-wallet').value.trim(),instapay:$('#st-insta').value.trim(),baseUrl:$('#st-url').value.trim()};
-  try{await db.doc('settings/main').set(cfg);toast('تم حفظ الإعدادات');}catch(e){toast('تعذر الحفظ');}
+  try{await db.doc('settings/main').set(Object.assign({},S.cfg,cfg));toast('تم حفظ الإعدادات');}catch(e){toast('تعذر الحفظ');}
 }
 
 async function copyText(txt){
@@ -1440,10 +1952,10 @@ async function copyText(txt){
   catch(e){const i=$('#linkbox');if(i){i.focus();i.select();}toast('حدد الرابط وانسخه يدوياً');}
 }
 function buildBackup(){
-  const o={app:'pitch',version:1,exportedAt:new Date().toISOString(),customers:{},bookings:{},payments:{},expenses:{},staff:{},remittances:{},requests:{},feedback:{},periods:{},pkgs:{},closes:{},settings:{main:Object.assign({},S.cfg)}};
+  const o={app:'pitch',version:1,exportedAt:new Date().toISOString(),customers:{},bookings:{},payments:{},expenses:{},staff:{},remittances:{},requests:{},feedback:{},periods:{},pkgs:{},closes:{},items:{},sales:{},waitlist:{},changes:{},shifts:{},tournaments:{},settings:{main:Object.assign({},S.cfg)}};
   delete o.settings.main.baseUrl;
   const put=(k,arr)=>arr.forEach(x=>{const c=Object.assign({},x);delete c.id;o[k][x.id]=c;});
-  put('customers',S.customers);put('bookings',S.bookings);put('payments',S.payments);put('expenses',S.expenses);put('staff',S.staff);put('remittances',S.remits);put('requests',S.requests);put('feedback',S.feedback);put('periods',S.periods);put('pkgs',S.pkgs);put('closes',S.closes);
+  put('customers',S.customers);put('bookings',S.bookings);put('payments',S.payments);put('expenses',S.expenses);put('staff',S.staff);put('remittances',S.remits);put('requests',S.requests);put('feedback',S.feedback);put('periods',S.periods);put('pkgs',S.pkgs);put('closes',S.closes);put('items',S.items);put('sales',S.sales);put('waitlist',S.waitlist);put('changes',S.changes);put('shifts',S.shifts);put('tournaments',S.tournaments);
   return o;
 }
 function downloadFile(name,text,type){
@@ -1480,6 +1992,7 @@ function periodPlan(cut){
   const dp={},dd={},sc={};
   payArch.forEach(p=>{dp[p.customerId]=(dp[p.customerId]||0)+(+p.amount||0);if(p.collectedBy)sc[p.collectedBy]=(sc[p.collectedBy]||0)+(+p.amount||0);});
   arch.forEach(b=>{if(counted(b))dd[b.customerId]=(dd[b.customerId]||0)+(+b.price||0);});
+  S.sales.filter(s=>(s.date||'')<=cut).forEach(s=>{dd[s.customerId]=(dd[s.customerId]||0)+(+s.total||0);});
   remArch.forEach(r=>{sc[r.staffId]=(sc[r.staffId]||0)-(+r.amount||0);});
   const carry={},staffCarry={};
   S.customers.forEach(c=>{const o=r2(+c.openingBalance||0),v=r2(o+(dp[c.id]||0)-(dd[c.id]||0));if(v!==o)carry[c.id]=v;});
@@ -1495,16 +2008,20 @@ function periodPlan(cut){
     const left=Math.max(0,sm(live)-Math.max(0,used-sm(dead)));
     if(left>0){const last=live.slice().sort((a,z)=>(z.createdAt||0)-(a.createdAt||0))[0];pkgCarry[cid]={minutes:left,unit:+last.unit||0,expires:live.map(x=>x.expires).filter(Boolean).sort()[0]||''};}
   });
-  const del={bookings:arch.map(b=>b.id),payments:payArch.map(p=>p.id),expenses:expArch.map(e=>e.id),remittances:remArch.map(r=>r.id),closes:clArch.map(x=>x.id),pkgs:pkArch.map(x=>x.id)};
-  return {unresolved:unresolved,carry:carry,staffCarry:staffCarry,pkgCarry:pkgCarry,del:del,n:del.bookings.length+del.payments.length+del.expenses.length+del.remittances.length+del.closes.length+del.pkgs.length,
+  const loyCarry={};
+  arch.filter(b=>stOf(b)==='done').forEach(b=>{const x=loyCarry[b.customerId]||(loyCarry[b.customerId]={p:0,u:0});const lm=+b.loyaltyMin||0;x.p+=Math.max(0,(+b.duration||0)-lm);x.u+=lm;});
+  Object.keys(loyCarry).forEach(cid=>{const c=S.customers.find(x=>x.id===cid);if(!c){delete loyCarry[cid];return;}loyCarry[cid]={lpBase:(+c.lpBase||0)+loyCarry[cid].p,luBase:(+c.luBase||0)+loyCarry[cid].u};});
+  const del={bookings:arch.map(b=>b.id),payments:payArch.map(p=>p.id),expenses:expArch.map(e=>e.id),remittances:remArch.map(r=>r.id),closes:clArch.map(x=>x.id),pkgs:pkArch.map(x=>x.id),sales:S.sales.filter(x=>(x.date||'')<=cut).map(x=>x.id),waitlist:S.waitlist.filter(x=>(x.date||'')<=cut).map(x=>x.id),changes:S.changes.filter(x=>(x.date||'')<=cut).map(x=>x.id),shifts:S.shifts.filter(x=>(x.date||'')<=cut).map(x=>x.id)};
+  return {unresolved:unresolved,carry:carry,staffCarry:staffCarry,pkgCarry:pkgCarry,loyCarry:loyCarry,del:del,n:del.bookings.length+del.payments.length+del.expenses.length+del.remittances.length+del.closes.length+del.pkgs.length+del.sales.length+del.waitlist.length+del.changes.length+del.shifts.length,
     summary:{from:dates[0]||cut,to:cut,collected:col,expenses:ex,net:r2(col-ex),done:done.length,cancelled:canc.length,hours:r2(done.reduce((t,b)=>t+(+b.duration||0),0)/60),earned:r2(arch.filter(counted).reduce((t,b)=>t+(+b.price||0),0))}};
 }
 async function applyPeriod(id,doc){
   const ops=[],D=doc.del||{};
   Object.keys(doc.carry||{}).forEach(cid=>ops.push(b=>b.set(rawDb.doc('customers/'+cid),{openingBalance:doc.carry[cid]},{merge:true})));
   Object.keys(doc.staffCarry||{}).forEach(sid=>ops.push(b=>b.set(rawDb.doc('staff/'+sid),{openingHeld:doc.staffCarry[sid]},{merge:true})));
+  Object.keys(doc.loyCarry||{}).forEach(cid=>ops.push(b=>b.set(rawDb.doc('customers/'+cid),doc.loyCarry[cid],{merge:true})));
   Object.keys(doc.pkgCarry||{}).forEach(cid=>{const k=doc.pkgCarry[cid];ops.push(b=>b.set(rawDb.doc('pkgs/carry_'+id+'_'+cid),{customerId:cid,name:'رصيد سابق',minutes:k.minutes,price:0,unit:k.unit,date:doc.cutoff,expires:k.expires||'',carry:true,createdAt:Date.now()}));});
-  ['bookings','payments','expenses','remittances','closes','pkgs'].forEach(col=>(D[col]||[]).forEach(i=>ops.push(b=>b.delete(rawDb.doc(col+'/'+i)))));
+  ['bookings','payments','expenses','remittances','closes','pkgs','sales','waitlist','changes','shifts'].forEach(col=>(D[col]||[]).forEach(i=>ops.push(b=>b.delete(rawDb.doc(col+'/'+i)))));
   ops.push(b=>b.update(rawDb.doc('periods/'+id),{status:'done',doneAt:Date.now()}));
   for(let i=0;i<ops.length;i+=450){const b=rawDb.batch();ops.slice(i,i+450).forEach(f=>f(b));await b.commit();}
   writeAudit('إغلاق فترة لحد '+doc.cutoff+' ('+(D.bookings||[]).length+' حجز، '+(D.payments||[]).length+' دفعة)','periods',id,'update');
@@ -1540,7 +2057,7 @@ function periodSheet(){
   go.addEventListener('click',async()=>{
     refresh();if(go.disabled)return;
     const ref=rawDb.collection('periods').doc();
-    const doc={status:'running',cutoff:cut,carry:plan.carry,staffCarry:plan.staffCarry,pkgCarry:plan.pkgCarry,del:plan.del,summary:plan.summary,createdAt:Date.now(),by:String(authUser&&authUser.email||'')};
+    const doc={status:'running',cutoff:cut,carry:plan.carry,staffCarry:plan.staffCarry,pkgCarry:plan.pkgCarry,loyCarry:plan.loyCarry,del:plan.del,summary:plan.summary,createdAt:Date.now(),by:String(authUser&&authUser.email||'')};
     if(JSON.stringify(doc).length>800000){toast('البيانات كبيرة، اختار تاريخ أقدم وكرّر الإغلاق على مرحلتين');return;}
     go.disabled=true;
     try{await ref.set(doc);await applyPeriod(ref.id,doc);closeSheet();toast('تم إغلاق الفترة وبدأت فترة جديدة');}
@@ -1551,7 +2068,7 @@ function wipeCard(){
   return '<section class="card form"><h3>مسح كل الأرصدة</h3><small>بيصفّر كل الأرصدة والحجوزات والدفعات والمصاريف والعهد والباقات، والبرنامج يرجع جديد من الأول. مبيتراجعش عنه، فلازم نسخة احتياطية.</small><button class="btn danger" data-act="wipeNew">مسح كل الأرصدة</button></section>';
 }
 function wipePlan(delCust){
-  const del={bookings:S.bookings,payments:S.payments,expenses:S.expenses,remittances:S.remits,closes:S.closes,pkgs:S.pkgs,periods:S.periods,requests:S.requests,feedback:S.feedback};
+  const del={bookings:S.bookings,payments:S.payments,expenses:S.expenses,remittances:S.remits,closes:S.closes,pkgs:S.pkgs,periods:S.periods,requests:S.requests,feedback:S.feedback,sales:S.sales,waitlist:S.waitlist,changes:S.changes,shifts:S.shifts,tournaments:S.tournaments};
   if(delCust)del.customers=S.customers;
   return del;
 }
@@ -1576,7 +2093,7 @@ function wipeSheet(){
     refresh();if(go.disabled)return;go.disabled=true;
     const delCust=$('#wp-cust',p).checked,pl=wipePlan(delCust),ops=[];
     Object.keys(pl).forEach(col=>pl[col].forEach(x=>ops.push(b=>b.delete(rawDb.doc(col+'/'+x.id)))));
-    if(!delCust)S.customers.forEach(c=>{if(+c.openingBalance)ops.push(b=>b.set(rawDb.doc('customers/'+c.id),{openingBalance:0},{merge:true}));});
+    if(!delCust)S.customers.forEach(c=>{if(+c.openingBalance||+c.lpBase||+c.luBase)ops.push(b=>b.set(rawDb.doc('customers/'+c.id),{openingBalance:0,lpBase:0,luBase:0},{merge:true}));});
     S.staff.forEach(s=>{if(+s.openingHeld)ops.push(b=>b.set(rawDb.doc('staff/'+s.id),{openingHeld:0},{merge:true}));});
     try{
       for(let i=0;i<ops.length;i+=450){const b=rawDb.batch();ops.slice(i,i+450).forEach(f=>f(b));await b.commit();}
@@ -1607,7 +2124,7 @@ function twoStep(key,fn){
 function armDel(key,kind,id){
   if(S.armed!==key){S.armed=key;render(true);clearTimeout(armDel.t);armDel.t=setTimeout(()=>{S.armed=null;render(true);},4000);return;}
   S.armed=null;
-  db.doc((kind==='p'?'payments/':'bookings/')+id).delete().then(()=>toast('تم الحذف'),()=>toast('تعذر الحذف'));
+  db.doc((kind==='p'?'payments/':kind==='s'?'sales/':'bookings/')+id).delete().then(()=>toast('تم الحذف'),()=>toast('تعذر الحذف'));
 }
 
 /* ---------- events ---------- */
@@ -1619,6 +2136,7 @@ document.addEventListener('click',e=>{
   if(a==='logout'){if(auth)auth.signOut();return;}
   if(a==='fbType'||a==='fbSend'||a==='fbNew'){fbAct(a,d);return;}
   if(S.mode==='public'){pubAct(a,d);return;}
+  if(S.mode==='customer'){custAct(a,d);return;}
   if(S.mode!=='owner'||!S.canWrite)return;
   if(a==='tab'){if(d.t==='day'&&S.tab==='day')S.dayOpen=false;S.tab=d.t;S.cid=null;render(true);}
   else if(a==='shift'){S.date=addDays(S.date,+d.d);S.month=S.date.slice(0,7);render(true);}
@@ -1638,6 +2156,7 @@ document.addEventListener('click',e=>{
   else if(a==='saveSettings'){saveSettings();}
   else if(a==='importData'){doImport();}
   else if(a==='newBlock'){blockNewSheet();}
+  else if(ACTS[a]){ACTS[a](d,el);}
   else if(a==='notiOn'){try{Notification.requestPermission().then(()=>render(true));}catch(e){}}
   else if(a==='pkgSell'&&S.role==='admin'){pkgSellSheet(d.id);}
   else if(a==='pkgDel'&&S.role==='admin'){if(S.armed!=='pk-'+d.id){S.armed='pk-'+d.id;render(true);}else{S.armed=null;db.doc('pkgs/'+d.id).delete().then(()=>toast('اتمسحت الباقة'),()=>toast('تعذر الحذف'));}}
@@ -1667,6 +2186,7 @@ document.addEventListener('change',e=>{
   else if(S.mode==='public'&&S.pub){
     const P=S.pub;
     if(e.target.id==='pb-start'){P.start=+e.target.value;render(true);}
+    else if(e.target.id==='pb-code'){P.code=e.target.value.trim();render(true);}
     else if(e.target.id==='pb-dur'){const v=Math.round((parseFloat(e.target.value)||60)/15)*15;P.dur=Math.max(30,v);render(true);}
   }
 });
@@ -1785,7 +2305,7 @@ const byId=(a,b)=>a.id<b.id?-1:a.id>b.id?1:0;
 function portalPayload(c){
   const bs=S.bookings.filter(b=>b.customerId===c.id).sort(byId).map(b=>clean({id:b.id,date:b.date,start:+b.start,duration:+b.duration,status:stOf(b),price:+b.price||0,listPrice:+b.listPrice||0,discount:+b.discount||0,note:b.note,charged:!!b.charged,cancelReason:b.cancelReason}));
   const ps=S.payments.filter(p=>p.customerId===c.id).sort(byId).map(p=>clean({id:p.id,date:p.date,amount:+p.amount||0,note:p.note,createdAt:+p.createdAt||0}));
-  const pk=pkgState(c.id);return {code:c.code,name:c.name||'',openingBalance:r2(+c.openingBalance||0),pkgLeft:pk.left,pkgExp:pk.left>0?pk.expires:'',bookings:bs,payments:ps};
+  const sl=S.sales.filter(s=>s.customerId===c.id).sort(byId).map(s=>clean({id:s.id,date:s.date,total:+s.total||0,items:(s.items||[]).map(i=>({n:i.n,q:i.q})),createdAt:+s.createdAt||0}));const pk=pkgState(c.id),ls=loyaltyState(c.id);return {loyFree:ls.on?ls.freeMin:0,loyNext:ls.on?ls.toNext:0,loyEv:ls.on?ls.ev:0,sales:sl,code:c.code,name:c.name||'',openingBalance:r2(+c.openingBalance||0),pkgLeft:pk.left,pkgExp:pk.left>0?pk.expires:'',bookings:bs,payments:ps};
 }
 let syncT=null,syncBusy=false,syncAgain=false;
 function scheduleSync(){
@@ -1795,7 +2315,7 @@ function scheduleSync(){
 }
 async function runSync(){
   if(syncBusy||S.mode!=='owner'||!S.canWrite||S.err)return;
-  const L=S.loaded;if(!(L.customers&&L.bookings&&L.payments&&L.portal&&L.busy&&L.pkgs))return;
+  const L=S.loaded;if(!(L.customers&&L.bookings&&L.payments&&L.portal&&L.busy&&L.pkgs&&L.sales))return;
   syncBusy=true;
   try{
     for(const c of S.customers){if(!c.code){const code=genCode();await db.doc('customers/'+c.id).update({code:code});c.code=code;}}
@@ -1806,8 +2326,8 @@ async function runSync(){
       if(S.portalH[c.code]!==h)ops.push(b=>b.set(rawDb.doc('portal/'+c.code),Object.assign({h:h,upd:Date.now()},pl)));
     });
     const from=addDays(bizToday(),-1),want={};
-    S.bookings.forEach(b=>{if(isActive(b)&&b.date>=from)want[b.id]={date:b.date,start:+b.start,duration:+b.duration};});
-    Object.keys(want).forEach(id=>{const w=want[id],e=S.busyDocs[id];if(!e||e.date!==w.date||e.start!==w.start||e.duration!==w.duration)ops.push(b=>b.set(rawDb.doc('busy/'+id),w));});
+    S.bookings.forEach(b=>{if(isActive(b)&&b.date>=from)want[b.id]={date:b.date,start:+b.start,duration:+b.duration,pitch:pOf(b)};});
+    Object.keys(want).forEach(id=>{const w=want[id],e=S.busyDocs[id];if(!e||e.date!==w.date||e.start!==w.start||e.duration!==w.duration||e.pitch!==w.pitch)ops.push(b=>b.set(rawDb.doc('busy/'+id),w));});
     Object.keys(S.busyDocs).forEach(id=>{if(!want[id])ops.push(b=>b.delete(rawDb.doc('busy/'+id)));});
     for(let i=0;i<ops.length;i+=400){const b=rawDb.batch();ops.slice(i,i+400).forEach(f=>f(b));await b.commit();}
   }catch(e){S.syncErr=e&&e.code||'err';}
@@ -1820,7 +2340,7 @@ async function doImport(){
   const f=S.importFile;
   if(!f){toast('اختار ملف migration.json الأول');return;}
   let j;try{j=JSON.parse(await f.text());}catch(e){toast('الملف مش سليم');return;}
-  const cols=['customers','bookings','payments','expenses','staff','remittances','requests','feedback','periods','pkgs','closes'],ops=[];
+  const cols=['customers','bookings','payments','expenses','staff','remittances','requests','feedback','periods','pkgs','closes','items','sales','waitlist','changes','shifts','tournaments'],ops=[];
   cols.forEach(c=>Object.keys(j[c]||{}).forEach(id=>{if(/^[A-Za-z0-9_-]{1,40}$/.test(id))ops.push([rawDb.collection(c).doc(id),j[c][id]]);}));
   if(j.settings&&j.settings.main)ops.push([rawDb.doc('settings/main'),j.settings.main]);
   if(!ops.length){toast('مفيش بيانات في الملف');return;}
@@ -1834,7 +2354,7 @@ let startRun=0;
 async function start(){
   const run=++startRun;
   unsubs.forEach(u=>{try{u();}catch(e){}});unsubs=[];subFor=null;clearTimeout(syncT);
-  S.loaded={};S.customers=[];S.bookings=[];S.payments=[];S.requests=[];S.expenses=[];S.staff=[];S.remits=[];S.feedback=[];S.periods=[];S.pkgs=[];S.closes=[];NOTI.seen=null;S.fb=null;S.cust=null;S.err=null;S.slow=false;S.cid=null;S.portalH={};S.busyDocs={};
+  S.loaded={};S.customers=[];S.bookings=[];S.payments=[];S.requests=[];S.expenses=[];S.staff=[];S.remits=[];S.feedback=[];S.periods=[];S.pkgs=[];S.closes=[];S.items=[];S.sales=[];S.waitlist=[];S.changes=[];S.shifts=[];S.tournaments=[];NOTI.seen=null;S.fb=null;S.cust=null;S.err=null;S.slow=false;S.cid=null;S.portalH={};S.busyDocs={};
   closeSheet();
   const m=/^#c-([a-z0-9]+)$/i.exec(location.hash||'');
   const pb=location.hash==='#book';
@@ -1854,9 +2374,10 @@ async function start(){
       if(!s.exists){S.cust=null;S.bookings=[];S.payments=[];}
       else{
         const d=s.data();
-        S.cust={id:S.code,name:d.name,openingBalance:d.openingBalance||0};
+        S.cust={id:S.code,name:d.name,openingBalance:d.openingBalance||0,pkgLeft:d.pkgLeft||0,pkgExp:d.pkgExp||'',loyFree:d.loyFree||0,loyNext:d.loyNext||0,loyEv:d.loyEv||0};
         S.bookings=(d.bookings||[]).map(b=>Object.assign({},b,{customerId:S.code}));
         S.payments=(d.payments||[]).map(p=>Object.assign({},p,{customerId:S.code}));
+        S.sales=(d.sales||[]).map(s=>Object.assign({},s,{customerId:S.code}));
       }
       S.loaded.bookings=true;S.loaded.payments=true;
       render();
@@ -1874,12 +2395,12 @@ async function start(){
     if(!S.canWrite)return;
     sub(db.collection('customers'),'customers');
     sub(db.collection('bookings'),'bookings');
-    sub(db.collection('payments'),'payments');subSoft(db.collection('pkgs'),'pkgs');
-    if(S.role==='admin'){subSoft(db.collection('closes'),'closes');sub(db.collection('periods'),'periods');sub(db.collection('feedback'),'feedback');sub(db.collection('requests'),'requests');sub(db.collection('expenses'),'expenses');sub(db.collection('remittances'),'remits');}
-    else{S.loaded.requests=true;S.loaded.expenses=true;S.loaded.remits=true;S.loaded.feedback=true;}
+    sub(db.collection('payments'),'payments');subSoft(db.collection('pkgs'),'pkgs');subSoft(db.collection('items'),'items');subSoft(db.collection('sales'),'sales');subSoft(db.collection('shifts'),'shifts');
+    if(S.role==='admin'){subSoft(db.collection('waitlist'),'waitlist');subSoft(db.collection('changes'),'changes');subSoft(db.collection('tournaments'),'tournaments');subSoft(db.collection('closes'),'closes');sub(db.collection('periods'),'periods');sub(db.collection('feedback'),'feedback');sub(db.collection('requests'),'requests');sub(db.collection('expenses'),'expenses');sub(db.collection('remittances'),'remits');}
+    else{S.loaded.requests=true;S.loaded.expenses=true;S.loaded.feedback=true;if(S.staffId){subSoft(db.collection('remittances').where('staffId','==',S.staffId),'remits');subSoft(db.collection('closes').where('who','==',S.staffId),'closes');}else{S.loaded.remits=true;}}
     sub(db.collection('staff'),'staff');
     unsubs.push(db.collection('portal').onSnapshot(snap=>{S.portalH={};snap.docs.forEach(d=>{S.portalH[d.id]=d.data().h;});S.loaded.portal=true;scheduleSync();},onErr));
-    unsubs.push(db.collection('busy').onSnapshot(snap=>{S.busyDocs={};snap.docs.forEach(d=>{const x=d.data();S.busyDocs[d.id]={date:x.date,start:x.start,duration:x.duration};});S.loaded.busy=true;scheduleSync();},onErr));
+    unsubs.push(db.collection('busy').onSnapshot(snap=>{S.busyDocs={};snap.docs.forEach(d=>{const x=d.data();S.busyDocs[d.id]={date:x.date,start:x.start,duration:x.duration,pitch:x.pitch||'p1'};});S.loaded.busy=true;scheduleSync();},onErr));
   }
 }
 window.addEventListener('hashchange',start);
